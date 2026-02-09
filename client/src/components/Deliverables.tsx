@@ -8,7 +8,7 @@ export function Deliverables() {
   ];
 
   return (
-    <Section id="work">
+    <Section id="work" className="noise-bg">
       <div className="grid lg:grid-cols-2 gap-16 items-center">
         <div>
           <h2 className="text-4xl md:text-5xl font-display font-bold mb-8 leading-tight">
@@ -19,9 +19,9 @@ export function Deliverables() {
             {services.map((service, i) => (
               <div 
                 key={i} 
-                className="p-4 border border-white/10 rounded-xl bg-white/[0.02] hover:bg-white/[0.05] transition-colors flex items-center"
+                className="group p-4 border border-white/10 rounded-xl bg-white/[0.02] hover:bg-white/[0.08] hover:border-white/20 transition-all flex items-center cursor-default"
               >
-                <div className="w-2 h-2 rounded-full bg-white/50 mr-3" />
+                <div className="w-2 h-2 rounded-full bg-white/30 group-hover:bg-white/70 transition-colors mr-3" />
                 <span className="font-medium text-white/90">{service}</span>
               </div>
             ))}

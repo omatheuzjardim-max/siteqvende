@@ -9,6 +9,8 @@ import { Plans } from "@/components/Plans";
 import { Testimonials } from "@/components/Testimonials";
 import { CTA } from "@/components/CTA";
 
+import { FAQ } from "@/components/FAQ";
+
 export default function Home() {
   return (
     <BaseLayout>
@@ -20,6 +22,7 @@ export default function Home() {
       <Authority />
       <Plans />
       <Testimonials />
+      <FAQ />
       <CTA />
     </BaseLayout>
   );

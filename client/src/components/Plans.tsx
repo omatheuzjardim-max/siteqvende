@@ -5,44 +5,47 @@ import { Check } from "lucide-react";
 export function Plans() {
   const plans = [
     {
-      name: "Single Request",
+      name: "Single Design Request",
       price: "£999",
       period: "One off payment",
       features: [
+        "Experienced senior designer",
         "1 design request",
         "2 revisions",
         "3 day turn around",
-        "Source files included"
+        "25% off your first month with a dedicated designer"
       ],
-      cta: "Submit request",
+      cta: "Submit a request",
       variant: "outline"
     },
     {
       name: "Dedicated Designer",
-      price: "£2,499",
-      period: "Per month",
+      price: "£2,499/m",
+      period: "Pause or cancel anytime",
       featured: true,
       features: [
-        "One active project at a time",
-        "Unlimited revisions",
-        "2-3 day turn around",
         "Dedicated senior designer",
+        "On hand Monday to Friday",
+        "2-3 day turn around",
         "Weekly check-in",
-        "Pause or cancel anytime"
+        "Kanban for easy project tracking",
+        "One active project at a time"
       ],
       cta: "Start today",
       variant: "default"
     },
     {
       name: "Dedicated Designer +",
-      price: "£2,999",
-      period: "Per month",
+      price: "£2,999/m",
+      period: "Pause or cancel anytime",
       features: [
-        "Everything in Standard",
-        "Webflow development",
-        "Basic SEO setup",
-        "CMS integration",
-        "Interactive prototypes"
+        "Dedicated senior designer",
+        "On hand Monday to Friday",
+        "2-3 day turn around",
+        "Weekly check-in",
+        "Kanban for easy project tracking",
+        "One active project at a time",
+        "Webflow development"
       ],
       cta: "Start today",
       variant: "outline"

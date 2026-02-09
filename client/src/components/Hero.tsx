@@ -62,6 +62,25 @@ export function Hero() {
             See our work
           </Button>
         </motion.div>
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5, delay: 0.4 }}
+          className="pt-12 flex flex-col items-center"
+        >
+          <div className="flex -space-x-4 mb-4">
+            {[1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="w-12 h-12 rounded-full border-2 border-background bg-muted overflow-hidden">
+                <img 
+                  src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${i + 10}`} 
+                  alt="Founder"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            ))}
+          </div>
+          <p className="text-sm font-medium text-white/60">Loved by 50+ Founders</p>
+        </motion.div>
       </div>
     </Section>
   );
