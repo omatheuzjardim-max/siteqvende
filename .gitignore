@@ -4,3 +4,22 @@ dist
 server/public
 vite.config.ts.*
 *.tar.gz
+
+# dependencies 
+node_modules/ 
+
+# env 
+.env 
+.env.* 
+
+# build 
+dist/ 
+
+# runtime / data 
+uploads/ 
+sqlite.db 
+debug.log 
+
+# replit / local 
+.local/ 
+.replit
