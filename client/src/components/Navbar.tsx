@@ -1,12 +1,15 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-scroll";
-import { Menu, X, Ghost } from "lucide-react";
+import { Link as RouterLink, useLocation } from "wouter";
+import { Menu, X, ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
 export function Navbar() {
   const [isOpen, setIsOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const [location] = useLocation();
+  const isHomePage = location === "/";
 
   useEffect(() => {
     const handleScroll = () => {
@@ -17,51 +20,75 @@ export function Navbar() {
   }, []);
 
   const navLinks = [
-    { name: "Process", to: "process" },
-    { name: "Work", to: "work" },
-    { name: "About", to: "about" },
-    { name: "Plans", to: "plans" },
+    { name: "Processo", to: "work" },
+    { name: "Como funciona", to: "how-it-works" },
+    { name: "Sobre", to: "about" },
+    { name: "Planos", to: "plans" },
+    { name: "Blog", href: "/blog" },
   ];
 
   return (
     <header
       className={cn(
         "fixed top-0 left-0 right-0 z-50 transition-all duration-300",
-        scrolled ? "bg-background/80 backdrop-blur-md border-b border-white/5 py-4" : "bg-transparent py-6"
+        scrolled ? "bg-black/5 backdrop-blur-md border-b border-white/10 py-4 shadow-sm" : "bg-transparent py-6"
       )}
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between">
-        <Link to="hero" smooth={true} duration={500} className="flex items-center gap-2 cursor-pointer group">
-          <div className="bg-white text-black p-1.5 rounded-lg group-hover:bg-white/90 transition-colors">
-            <Ghost className="w-5 h-5" />
+        <RouterLink href="/">
+          <div className="flex items-center gap-2 cursor-pointer group">
+            <img src="/logo-criacao-site-e-landing-page.png" alt="Siteqvende" className="h-10 w-auto" />
           </div>
-          <span className="font-display font-bold text-xl tracking-tight">GhostDesigner</span>
-        </Link>
+        </RouterLink>
 
         {/* Desktop Nav */}
         <nav className="hidden md:flex items-center gap-8">
           {navLinks.map((link) => (
-            <Link
-              key={link.name}
-              to={link.to}
-              smooth={true}
-              duration={500}
-              className="text-sm font-medium text-muted-foreground hover:text-white transition-colors cursor-pointer"
-            >
-              {link.name}
-            </Link>
+            link.href ? (
+              <RouterLink 
+                key={link.name} 
+                href={link.href}
+                className="text-[1.1rem] font-medium text-foreground hover:text-foreground/80 transition-colors cursor-pointer"
+              >
+                {link.name}
+              </RouterLink>
+            ) : (
+              isHomePage ? (
+                <Link
+                  key={link.name}
+                  to={link.to || ""}
+                  smooth={true}
+                  duration={500}
+                  className="text-[1.1rem] font-medium text-foreground hover:text-foreground/80 transition-colors cursor-pointer"
+                >
+                  {link.name}
+                </Link>
+              ) : (
+                <RouterLink 
+                  key={link.name} 
+                  href={`/#${link.to}`}
+                  className="text-[1.1rem] font-medium text-foreground hover:text-foreground/80 transition-colors cursor-pointer"
+                >
+                  {link.name}
+                </RouterLink>
+              )
+            )
           ))}
           <Button 
-            className="bg-white text-black hover:bg-white/90 font-semibold"
-            onClick={() => document.getElementById("plans")?.scrollIntoView({ behavior: "smooth" })}
+            asChild
+            size="lg"
+            className="h-14 px-8 text-lg rounded-full bg-primary text-primary-foreground hover:bg-primary/90 font-semibold hover:scale-105 transition-all duration-200"
           >
-            Start today
+            <RouterLink href="/avaliar">
+              Diagnóstico Grátis
+              <ArrowRight className="ml-2 w-5 h-5" />
+            </RouterLink>
           </Button>
         </nav>
 
         {/* Mobile Menu Toggle */}
         <button
-          className="md:hidden text-white"
+          className="md:hidden text-foreground"
           onClick={() => setIsOpen(!isOpen)}
           aria-label="Toggle menu"
         >
@@ -71,28 +98,51 @@ export function Navbar() {
 
       {/* Mobile Nav */}
       {isOpen && (
-        <div className="md:hidden absolute top-full left-0 right-0 bg-black/95 backdrop-blur-xl border-b border-white/10 p-4 flex flex-col gap-4 animate-in slide-in-from-top-5">
+        <div className="md:hidden absolute top-full left-0 right-0 bg-background/95 backdrop-blur-xl border-b border-border p-4 flex flex-col gap-4 animate-in slide-in-from-top-5">
           {navLinks.map((link) => (
-            <Link
-              key={link.name}
-              to={link.to}
-              smooth={true}
-              duration={500}
-              className="text-lg font-medium text-muted-foreground hover:text-white py-2"
+            link.href ? (
+              <RouterLink key={link.name} href={link.href}>
+                <a 
+                  className="text-lg font-medium text-muted-foreground hover:text-foreground py-2"
+                  onClick={() => setIsOpen(false)}
+                >
+                  {link.name}
+                </a>
+              </RouterLink>
+            ) : (
+              isHomePage ? (
+                <Link
+                  key={link.name}
+                  to={link.to || ""}
+                  smooth={true}
+                  duration={500}
+                  className="text-lg font-medium text-muted-foreground hover:text-foreground py-2"
+                  onClick={() => setIsOpen(false)}
+                >
+                  {link.name}
+                </Link>
+              ) : (
+                <RouterLink key={link.name} href={`/#${link.to}`}>
+                  <a 
+                    className="text-lg font-medium text-muted-foreground hover:text-foreground py-2"
+                    onClick={() => setIsOpen(false)}
+                  >
+                    {link.name}
+                  </a>
+                </RouterLink>
+              )
+            )
+          ))}
+          <RouterLink href="/avaliar">
+            <Button 
+              size="lg"
+              className="w-full h-14 text-lg rounded-full bg-primary text-primary-foreground hover:bg-primary/90 font-semibold"
               onClick={() => setIsOpen(false)}
             >
-              {link.name}
-            </Link>
-          ))}
-          <Button 
-            className="w-full bg-white text-black hover:bg-white/90"
-            onClick={() => {
-              setIsOpen(false);
-              document.getElementById("plans")?.scrollIntoView({ behavior: "smooth" });
-            }}
-          >
-            Start today
-          </Button>
+              Diagnóstico Grátis
+              <ArrowRight className="ml-2 w-5 h-5" />
+            </Button>
+          </RouterLink>
         </div>
       )}
     </header>

@@ -4,50 +4,50 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/
 export function FAQ() {
   const faqs = [
     {
-      question: "Who will I be working with?",
-      answer: "You'll work directly with a senior designer with 12+ years of experience. No junior designers, no account managers. Just direct collaboration with the person doing the work."
+      question: "Qual a diferença entre os planos Base, Crescimento e Autoridade?",
+      answer: "Os três planos partem do mesmo princípio: criar uma estrutura técnica preparada para indexação no Google. O Plano Base organiza o essencial para começar a gerar sinais orgânicos. O Plano Crescimento adiciona uma cadência maior de conteúdos para ganhar tração. Já o Plano Autoridade aprofunda por temas (clusters) e consolida sua presença em torno dos assuntos principais do seu negócio."
     },
     {
-      question: "Is there a limit to how many projects I can have?",
-      answer: "You can add as many design requests to your queue as you like, and they will be delivered one by one."
+      question: "Como funciona o pagamento e o cancelamento?",
+      answer: "Os planos são mensais, sem contrato amarrado. Você inicia o plano, acompanha o trabalho mês a mês e pode cancelar a qualquer momento se não fizer mais sentido continuar. Risco zero: não há multa de fidelidade, apenas a cobrança proporcional ao período já trabalhado."
     },
     {
-      question: "Why only 1 active project at a time?",
-      answer: "This ensures the highest quality and focus on each task. By dedicating 100% attention to one request at a time, we can maintain a fast 2-3 day turnaround."
+      question: "O que exatamente está incluso na estrutura?",
+      answer: "Trabalhamos na base técnica e estratégica: site organizado, headings estruturados, slugs limpos, sitemap, integração com Google Search Console e schema essencial. Nos planos superiores, organizamos os conteúdos em clusters por tema, com interlink pensado para o Google entender melhor o contexto do seu negócio."
     },
     {
-      question: "How much work can I expect each month?",
-      answer: "On average, most clients receive 10-15 completed design requests per month, depending on the complexity of the tasks."
+      question: "Em quanto tempo começo a ver resultado orgânico?",
+      answer: "Estrutura e indexação acontecem logo no início do trabalho. Já o crescimento orgânico é construído ao longo de meses, conforme o Google rastreia, entende e passa a exibir seus conteúdos. Não fazemos promessa irreal de resultado imediato: trabalhamos para gerar consistência e crescimento sustentável."
     },
     {
-      question: "How do I request designs?",
-      answer: "Requests are managed through your dedicated Trello board. You can add docs, Loom videos, or even sketches to explain your requirements."
+      question: "Eu preciso escrever os textos do site e do blog?",
+      answer: "Não. A criação dos conteúdos faz parte do trabalho. Usamos o diagnóstico, seu briefing e as intenções de busca mais relevantes para montar textos claros, organizados e preparados para SEO. Você pode revisar e ajustar a comunicação, mas não começa do zero."
     },
     {
-      question: "How does the pause feature work?",
-      answer: "Billing cycles are based on a 31-day period. If you use the service for 20 days and then pause, your remaining 11 days of service will be saved for whenever you need them in the future."
+      question: "Já tenho site. Preciso refazer tudo do zero?",
+      answer: "Nem sempre. Primeiro fazemos um diagnóstico da sua estrutura atual. Quando possível, ajustamos o que já existe (títulos, headings, URLs, interlinks). Se o site estiver muito travado tecnicamente ou confuso para o usuário e para o Google, recomendamos uma nova estrutura, mas sempre com base no que você já tem hoje."
     },
     {
-      question: "Who has ownership of the design work?",
-      answer: "You do. All design work is 100% yours once it's delivered."
+      question: "Preciso investir em anúncios para ter resultado?",
+      answer: "Não é obrigatório. O foco aqui é estruturar sua presença para crescer organicamente, com site e conteúdos preparados para o Google. Tráfego pago pode acelerar resultados, mas é um complemento e não substitui uma base bem feita. Se você já investe em anúncios, a estrutura ajuda a aproveitar melhor cada clique."
     },
     {
-      question: "Do you have a refund policy?",
-      answer: "Due to the high-quality nature of the work, no refunds will be issued. However, revisions are unlimited to ensure you're happy with the result."
+      question: "O que eu preciso enviar para começar?",
+      answer: "Você precisa compartilhar o site atual (se tiver), informações sobre o seu negócio, serviços, público e região de atendimento. A partir disso, fazemos o diagnóstico, definimos prioridades e iniciamos o trabalho de estrutura e conteúdo conforme o plano contratado."
     }
   ];
 
   return (
-    <Section id="faq" className="bg-background">
+    <Section id="faq" className="bg-background pb-0 md:pb-0">
       <div className="max-w-3xl mx-auto">
-        <h2 className="text-4xl md:text-5xl font-display font-bold mb-12 text-center">FAQs</h2>
+        <h2 className="text-4xl md:text-5xl font-display font-bold mb-12 text-center text-foreground">Perguntas frequentes</h2>
         <Accordion type="single" collapsible className="w-full">
           {faqs.map((faq, i) => (
-            <AccordionItem key={i} value={`item-${i}`} className="border-white/10">
-              <AccordionTrigger className="text-left text-lg hover:no-underline hover:text-white/80 transition-colors">
+            <AccordionItem key={i} value={`item-${i}`} className="border-border">
+              <AccordionTrigger className="text-left text-xl hover:no-underline text-foreground hover:text-primary transition-colors">
                 {faq.question}
               </AccordionTrigger>
-              <AccordionContent className="text-white/60 text-base leading-relaxed">
+              <AccordionContent className="text-muted-foreground text-lg leading-relaxed">
                 {faq.answer}
               </AccordionContent>
             </AccordionItem>

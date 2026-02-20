@@ -1,10 +1,20 @@
+import "dotenv/config";
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
+import { setupVite } from "./vite";
 import { createServer } from "http";
+import session from "express-session";
+import createMemoryStore from "memorystore";
+import { pool } from "./db";
+
+const MemoryStore = createMemoryStore(session);
 
 const app = express();
 const httpServer = createServer(app);
+
+// Trust proxy for rate limiting behind load balancers (Replit, Vercel, etc)
+app.set("trust proxy", 1);
 
 declare module "http" {
   interface IncomingMessage {
@@ -12,8 +22,26 @@ declare module "http" {
   }
 }
 
+// Session configuration
+app.use(
+  session({
+    store: new MemoryStore({
+      checkPeriod: 86400000, // prune expired entries every 24h
+    }),
+    secret: process.env.SESSION_SECRET || "site_lead_secret_key",
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+      secure: process.env.NODE_ENV === "production",
+      httpOnly: true,
+      maxAge: 24 * 60 * 60 * 1000, // 24 hours
+    },
+  })
+);
+
 app.use(
   express.json({
+    limit: "6mb",
     verify: (req, _res, buf) => {
       req.rawBody = buf;
     },
@@ -49,7 +77,13 @@ app.use((req, res, next) => {
     if (path.startsWith("/api")) {
       let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
       if (capturedJsonResponse) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
+        if (path.startsWith("/api/audit")) {
+          // For audit, only log essential info to keep logs clean and private
+          const { ok, errorCode, url } = capturedJsonResponse;
+          logLine += ` :: ${JSON.stringify({ ok, errorCode, url: url?.length > 50 ? url.slice(0, 50) + '...' : url })}`;
+        } else {
+          logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
+        }
       }
 
       log(logLine);
@@ -59,45 +93,45 @@ app.use((req, res, next) => {
   next();
 });
 
+import { initScheduler } from "./blog/scheduler";
+
 (async () => {
   await registerRoutes(httpServer, app);
+  
+  // Initialize Scheduler
+  initScheduler();
+
+  if (app.get("env") === "development") {
+    await setupVite(httpServer, app);
+  } else {
+    serveStatic(app);
+  }
 
   app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
     const message = err.message || "Internal Server Error";
 
     console.error("Internal Server Error:", err);
-
-    if (res.headersSent) {
-      return next(err);
-    }
-
-    return res.status(status).json({ message });
+    res.status(status).json({ message });
   });
 
-  // importantly only setup vite in development and after
-  // setting up all the other routes so the catch-all route
-  // doesn't interfere with the other routes
-  if (process.env.NODE_ENV === "production") {
-    serveStatic(app);
-  } else {
-    const { setupVite } = await import("./vite");
-    await setupVite(httpServer, app);
-  }
-
-  // ALWAYS serve the app on the port specified in the environment variable PORT
-  // Other ports are firewalled. Default to 5000 if not specified.
-  // this serves both the API and the client.
-  // It is the only port that is not firewalled.
-  const port = parseInt(process.env.PORT || "5000", 10);
-  httpServer.listen(
-    {
-      port,
-      host: "0.0.0.0",
-      reusePort: true,
-    },
-    () => {
+  if (process.env.NODE_ENV !== "test") {
+    const port = 5000;
+    httpServer.listen(port, () => {
       log(`serving on port ${port}`);
-    },
-  );
+    });
+  }
 })();
+
+// Graceful shutdown
+const shutdown = async () => {
+  console.log('Shutting down...');
+  if (pool) {
+    console.log('Closing Postgres pool...');
+    await pool.end();
+  }
+  process.exit(0);
+};
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

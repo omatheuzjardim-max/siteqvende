@@ -1,34 +1,89 @@
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
 import { ReactNode } from "react";
-import { Helmet, HelmetProvider } from "react-helmet-async";
+import { Helmet } from "react-helmet-async";
+import { useLocation } from "wouter";
 
 interface BaseLayoutProps {
   children: ReactNode;
 }
 
 export function BaseLayout({ children }: BaseLayoutProps) {
+  const [location] = useLocation();
+  const baseUrl = (import.meta.env.VITE_PUBLIC_BASE_URL as string) || window.location.origin;
+  const canonicalUrl = `${baseUrl}${location === '/' ? '' : location}`;
+
   return (
-    <HelmetProvider>
-      <div className="min-h-screen bg-black text-white font-sans selection:bg-white/20 selection:text-white">
-        <Helmet>
-          <title>Ghost Designer | Onboard a Senior Designer Today</title>
-          <meta name="description" content="Ditch the traditional hiring process. Add a senior designer to your team in minutes. Fixed monthly fee. Pause anytime." />
-          <meta property="og:title" content="Ghost Designer | Onboard a Senior Designer Today" />
-          <meta property="og:description" content="Dedicated senior design talent for a flat monthly fee." />
+    <div className="min-h-screen bg-background text-foreground font-sans selection:bg-primary/20 selection:text-primary">
+      <Helmet>
+        <html lang="pt-BR" />
+          <title>Siteqvende | Criação de Sites e Landing Pages de Alta Conversão</title>
+          <meta name="description" content="Especialistas em criação de sites, landing pages e blogs otimizados para vendas. Tenha uma estrutura digital profissional que converte visitantes em clientes." />
+          <meta name="keywords" content="criação de sites, landing page, site institucional, desenvolvimento web, seo, tráfego pago, marketing digital" />
+          <link rel="canonical" href={canonicalUrl} />
+          
+          {/* Open Graph / Facebook */}
           <meta property="og:type" content="website" />
-          <meta name="theme-color" content="#000000" />
-          <link rel="canonical" href="https://ghostdesigner.co" />
+          <meta property="og:url" content={canonicalUrl} />
+          <meta property="og:title" content="Siteqvende | Estruturas digitais que vendem" />
+          <meta property="og:description" content="Transforme visitantes em clientes com um site profissional, rápido e otimizado para o Google. Comece hoje sua presença digital." />
+          <meta property="og:image" content="https://siteqvende.com.br/cartao-siteqvende.jpg" />
+
+          {/* Twitter */}
+          <meta property="twitter:card" content="summary_large_image" />
+          <meta property="twitter:url" content={canonicalUrl} />
+          <meta property="twitter:title" content="Siteqvende | Estruturas digitais que vendem" />
+          <meta property="twitter:description" content="Transforme visitantes em clientes com um site profissional, rápido e otimizado para o Google." />
+          <meta property="twitter:image" content="https://siteqvende.com.br/cartao-siteqvende.jpg" />
+
+          <meta name="theme-color" content="#ffffff" />
           
           <script type="application/ld+json">
             {JSON.stringify({
               "@context": "https://schema.org",
               "@type": "ProfessionalService",
-              "name": "Ghost Designer",
-              "description": "Subscription-based design agency offering senior design talent.",
-              "priceRange": "£999 - £2999",
-              "url": "https://ghostdesigner.co",
-              "areaServed": "Global"
+              "name": "Siteqvende",
+              "url": baseUrl,
+              "logo": `${baseUrl}/logo-criacao-site-e-landing-page.png`,
+              "image": `${baseUrl}/logo-criacao-site-e-landing-page.png`,
+              "description": "Criação de landing pages e sites institucionais com copy profissional e foco em conversão.",
+              "priceRange": "R$ 499 - R$ 1200",
+              "address": {
+                "@type": "PostalAddress",
+                "addressLocality": "Teresópolis",
+                "addressRegion": "RJ",
+                "addressCountry": "BR"
+              },
+              "telephone": "+5521992393713",
+              "areaServed": "Brasil",
+              "openingHoursSpecification": {
+                "@type": "OpeningHoursSpecification",
+                "dayOfWeek": [
+                  "Monday",
+                  "Tuesday",
+                  "Wednesday",
+                  "Thursday",
+                  "Friday"
+                ],
+                "opens": "09:00",
+                "closes": "18:00"
+              }
+            })}
+          </script>
+          <script type="application/ld+json">
+            {JSON.stringify({
+              "@context": "https://schema.org",
+              "@type": "WebSite",
+              "url": baseUrl,
+              "name": "Site & Lead",
+              "publisher": {
+                "@type": "Organization",
+                "name": "Site & Lead",
+                "logo": {
+                  "@type": "ImageObject",
+                  "url": `${baseUrl}/logo-criacao-site-e-landing-page.png`
+                }
+              }
             })}
           </script>
         </Helmet>
@@ -41,7 +96,7 @@ export function BaseLayout({ children }: BaseLayoutProps) {
         
         {/* Floating WhatsApp Button */}
         <a 
-          href="https://wa.me/1234567890" 
+          href="https://wa.me/5521992393713" 
           target="_blank" 
           rel="noopener noreferrer"
           className="fixed bottom-6 right-6 z-50 bg-[#25D366] text-white p-4 rounded-full shadow-lg hover:scale-110 transition-transform duration-200 flex items-center justify-center"
@@ -52,6 +107,5 @@ export function BaseLayout({ children }: BaseLayoutProps) {
           </svg>
         </a>
       </div>
-    </HelmetProvider>
   );
 }

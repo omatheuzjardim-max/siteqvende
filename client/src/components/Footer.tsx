@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "wouter";
 import { useSubscribeNewsletter } from "@/hooks/use-contact";
 import { Ghost, Twitter, Instagram, Linkedin, Github } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -18,67 +19,69 @@ export function Footer() {
   };
 
   return (
-    <footer className="bg-black border-t border-white/10 pt-20 pb-10 px-4">
+    <footer className="bg-background border-t border-border pt-20 pb-10 px-4">
       <div className="max-w-7xl mx-auto">
         <div className="grid md:grid-cols-4 gap-12 mb-16">
           <div className="col-span-1 md:col-span-2">
             <div className="flex items-center gap-2 mb-6">
-              <Ghost className="w-6 h-6" />
-              <span className="font-display font-bold text-xl">GhostDesigner</span>
+              <img src="/logo-criacao-site-e-landing-page.png" alt="Siteqvende" className="h-10 w-auto" />
             </div>
-            <p className="text-muted-foreground max-w-sm mb-8">
-              Design subscription agency for startups and fast-growing companies. We replace unreliable freelancers and expensive agencies.
+            <p className="text-foreground max-w-sm mb-8">
+              Estruturas digitais focadas em conversão e clareza.
             </p>
-            <div className="flex gap-4">
-              <a href="#" className="p-2 rounded-full bg-white/5 hover:bg-white/10 transition-colors text-white/60 hover:text-white" aria-label="Twitter">
-                <Twitter className="w-5 h-5" />
-              </a>
-              <a href="#" className="p-2 rounded-full bg-white/5 hover:bg-white/10 transition-colors text-white/60 hover:text-white" aria-label="Instagram">
-                <Instagram className="w-5 h-5" />
-              </a>
-              <a href="#" className="p-2 rounded-full bg-white/5 hover:bg-white/10 transition-colors text-white/60 hover:text-white" aria-label="LinkedIn">
-                <Linkedin className="w-5 h-5" />
-              </a>
-            </div>
           </div>
 
           <div>
-            <h4 className="font-bold mb-6">Sitemap</h4>
-            <ul className="space-y-4 text-muted-foreground">
-              <li><a href="#hero" className="hover:text-white transition-colors">Home</a></li>
-              <li><a href="#work" className="hover:text-white transition-colors">Work</a></li>
-              <li><a href="#process" className="hover:text-white transition-colors">Process</a></li>
-              <li><a href="#plans" className="hover:text-white transition-colors">Pricing</a></li>
-              <li><a href="#about" className="hover:text-white transition-colors">About</a></li>
+            <h4 className="font-bold mb-6 text-foreground text-[1.1rem]">Mapa do site</h4>
+            <ul className="space-y-4 text-foreground text-[1.1rem]">
+              <li>
+                <Link href="/#hero" className="hover:text-primary transition-colors">
+                  Início
+                </Link>
+              </li>
+              <li>
+                <Link href="/#work" className="hover:text-primary transition-colors">
+                  Processo
+                </Link>
+              </li>
+              <li>
+                <Link href="/#plans" className="hover:text-primary transition-colors">
+                  Planos
+                </Link>
+              </li>
+              <li>
+                <Link href="/#about" className="hover:text-primary transition-colors">
+                  Sobre
+                </Link>
+              </li>
+              <li>
+                <Link href="/blog" className="hover:text-primary transition-colors">
+                  Blog
+                </Link>
+              </li>
             </ul>
           </div>
 
           <div>
-             <h4 className="font-bold mb-6">Newsletter</h4>
-             <p className="text-sm text-muted-foreground mb-4">
-               Latest design trends and studio updates.
-             </p>
-             <form onSubmit={handleSubscribe} className="flex gap-2">
-               <Input 
-                 placeholder="email@example.com" 
-                 value={email}
-                 onChange={(e) => setEmail(e.target.value)}
-                 className="bg-white/5 border-white/10 focus-visible:ring-white/20"
-                 type="email"
-                 required
-               />
-               <Button type="submit" variant="secondary" disabled={subscribe.isPending}>
-                 {subscribe.isPending ? "..." : "Join"}
-               </Button>
-             </form>
+             <h4 className="font-bold mb-6 text-foreground text-[1.1rem]">Contato</h4>
+             <ul className="space-y-4 text-foreground text-[1.1rem]">
+              <li><a href="https://wa.me/5521992393713" target="_blank" rel="noopener noreferrer" className="hover:text-primary transition-colors">Atendimento via WhatsApp</a></li>
+            </ul>
           </div>
         </div>
 
-        <div className="border-t border-white/10 pt-8 flex flex-col md:flex-row justify-between items-center gap-4 text-sm text-muted-foreground">
-          <p>© {new Date().getFullYear()} GhostDesigner. All rights reserved.</p>
+        <div className="border-t border-border pt-8 flex flex-col md:flex-row justify-between items-center gap-4 text-[1.1rem] text-foreground">
+          <div className="flex flex-col md:flex-row gap-4 items-center">
+            <p>© 2026 Siteqvende — Todos os direitos reservados</p>
+            <p>CNPJ: 17.149.376/0001-65</p>
+          </div>
           <div className="flex gap-6">
-            <a href="#" className="hover:text-white transition-colors">Privacy Policy</a>
-            <a href="#" className="hover:text-white transition-colors">Terms of Service</a>
+            <Link href="/privacy-policy" className="hover:text-primary transition-colors">
+              Política de Privacidade
+            </Link>
+            <Link href="/terms-of-service" className="hover:text-primary transition-colors">
+              Termos de Serviço
+            </Link>
           </div>
         </div>
       </div>

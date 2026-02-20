@@ -1,43 +1,83 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap');
+@font-face {
+  font-family: 'Platform';
+  src: url('/Platform-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Platform';
+  src: url('/Platform-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Platform';
+  src: url('/Platform-Light.ttf') format('truetype');
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Graphik';
+  src: url('/Graphik-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  --font-sans: 'Inter', sans-serif;
-  --font-display: 'Space Grotesk', sans-serif;
+  --font-sans: 'Graphik', sans-serif;
+  --font-display: 'Platform', sans-serif;
 
-  /* Dark Theme Default */
-  --background: 0 0% 5%;
-  --foreground: 0 0% 98%;
+  /* User Palette converted to HSL */
+  --color-black: 264 9% 18%;       /* #2d2a32 */
+  --color-grey-on-white: 270 3% 43%; /* #6c696f */
+  --color-grey-light: 120 4% 94%;    /* #eff0ef */
+  --color-white: 0 0% 100%;          /* white */
+  --color-grey-background: 270 1% 85%; /* #dad9da */
+  --color-grey-on-black: 270 1% 74%;   /* #bcbabd */
+  --color-grey-light-text: 270 2% 58%; /* #939195 */
+  --color-grey-on-grey: 270 3% 38%;    /* #615e64 */
 
-  --card: 0 0% 8%;
-  --card-foreground: 0 0% 98%;
+  /* Light Theme Mapping */
+  --background: var(--color-white);
+  --foreground: var(--color-black);
 
-  --popover: 0 0% 8%;
-  --popover-foreground: 0 0% 98%;
+  --card: var(--color-white);
+  --card-foreground: var(--color-black);
 
-  --primary: 0 0% 98%;
-  --primary-foreground: 0 0% 5%;
+  --popover: var(--color-white);
+  --popover-foreground: var(--color-black);
 
-  --secondary: 0 0% 12%;
-  --secondary-foreground: 0 0% 98%;
+  --primary: var(--color-black);
+  --primary-foreground: var(--color-white);
 
-  --muted: 0 0% 12%;
-  --muted-foreground: 0 0% 60%;
+  --secondary: var(--color-grey-light);
+  --secondary-foreground: var(--color-black);
 
-  --accent: 260 50% 50%;
-  --accent-foreground: 0 0% 98%;
+  --muted: var(--color-grey-light);
+  --muted-foreground: var(--color-grey-on-white);
 
-  --destructive: 0 62.8% 30.6%;
+  --accent: var(--color-grey-light);
+  --accent-foreground: var(--color-black);
+
+  --destructive: 0 84.2% 60.2%;
   --destructive-foreground: 0 0% 98%;
 
-  --border: 0 0% 15%;
-  --input: 0 0% 15%;
-  --ring: 0 0% 83.1%;
+  --border: var(--color-grey-background);
+  --input: var(--color-grey-background);
+  --ring: var(--color-black);
 
-  --radius: 0.75rem;
+  --radius: 2.5rem;
 }
 
 @layer base {
@@ -58,14 +98,40 @@
 
 @layer utilities {
   .text-gradient {
-    @apply bg-clip-text text-transparent bg-gradient-to-b from-white to-white/60;
+    @apply text-foreground;
   }
   
   .glass {
-    @apply bg-black/40 backdrop-blur-md border border-white/10;
+    @apply bg-white/40 backdrop-blur-md border border-black/10;
   }
 
   .noise-bg {
     background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.05'/%3E%3C/svg%3E");
+  }
+
+  @keyframes marquee {
+    0% { transform: translateX(0); }
+    100% { transform: translateX(-50%); }
+  }
+
+  .animate-marquee {
+    animation: marquee 40s linear infinite;
+    width: max-content;
+  }
+
+  .pdf-capture {
+    text-rendering: geometricPrecision;
+  }
+  .pdf-capture * {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+    filter: none !important;
+  }
+  .pdf-capture svg {
+    shape-rendering: geometricPrecision;
+  }
+  .pdf-capture .lucide {
+    display: block;
   }
 }

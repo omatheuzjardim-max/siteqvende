@@ -14,7 +14,7 @@ export function Section({ id, className, children, darker }: SectionProps) {
       id={id}
       className={cn(
         "py-20 md:py-32 px-4 sm:px-6 lg:px-8 relative overflow-hidden",
-        darker ? "bg-black" : "bg-background",
+        darker ? "bg-secondary" : "bg-background",
         className
       )}
     >
