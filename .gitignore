@@ -23,3 +23,20 @@ debug.log
 # replit / local 
 .local/ 
 .replit
+
+# deps / build 
+node_modules/ 
+dist/ 
+
+# env (nunca versionar) 
+.env 
+.env.* 
+
+# runtime data (nunca versionar) 
+uploads/ 
+sqlite.db 
+debug.log 
+
+# replit/local 
+.local/ 
+.replit 
