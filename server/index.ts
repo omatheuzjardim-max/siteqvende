@@ -2,7 +2,6 @@ import "dotenv/config";
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
-import { setupVite } from "./vite";
 import { createServer } from "http";
 import session from "express-session";
 import createMemoryStore from "memorystore";
@@ -102,6 +101,7 @@ import { initScheduler } from "./blog/scheduler";
   initScheduler();
 
   if (app.get("env") === "development") {
+    const { setupVite } = await import("./vite");
     await setupVite(httpServer, app);
   } else {
     serveStatic(app);
