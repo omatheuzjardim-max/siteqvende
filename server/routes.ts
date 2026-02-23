@@ -187,7 +187,8 @@ export async function registerRoutes(
     const envBase = (process.env.PUBLIC_BASE_URL || process.env.SITE_URL || "").replace(/\/+$/, "");
     if (envBase) return envBase;
     if (req) return `${req.protocol}://${req.get("host")}`;
-    return "http://localhost:5000";
+    const port = process.env.PORT || "5000";
+    return `http://localhost:${port}`;
   };
 
   const PDF_VERSION = "pdf-v4-2026-02-20";
@@ -949,6 +950,63 @@ export async function registerRoutes(
   });
 
   // 5. Blog Posts (Admin)
+  app.post("/api/admin/blog/seed", requireAdmin, async (_req, res) => {
+    try {
+      let created = 0;
+      let skipped = 0;
+
+      for (const seedPost of initialPosts) {
+        const existing = await storage.getBlogPostBySlug(seedPost.slug);
+        if (existing) {
+          skipped++;
+          continue;
+        }
+
+        const content = injectIdsInContent(seedPost.content);
+        const toc = generateToc(content);
+
+        await storage.createBlogPost({
+          slug: seedPost.slug,
+          title: seedPost.title,
+          content,
+          category: seedPost.category,
+          excerpt: seedPost.description,
+          coverImage: seedPost.coverImage,
+          author: seedPost.author,
+          authorRole: seedPost.authorRole ?? null,
+          authorBio: seedPost.authorBio ?? null,
+          readingTime: seedPost.readingTime ?? null,
+          status: "published",
+          seoParams: seedPost.keywords?.length ? { keywords: seedPost.keywords } : null,
+          metaTitle: seedPost.title,
+          metaDescription: seedPost.description,
+          canonicalPath: `/blog/${seedPost.slug}`,
+          toc,
+        } as any);
+
+        const createdPost = await storage.getBlogPostBySlug(seedPost.slug);
+        if (createdPost) {
+          await storage.updateBlogPost(createdPost.id, {
+            publishedAt: new Date(seedPost.publishedAt),
+            updatedAt: new Date(seedPost.updatedAt),
+          } as any);
+        }
+
+        created++;
+      }
+
+      res.json({
+        ok: true,
+        totalSeedPosts: initialPosts.length,
+        created,
+        skipped,
+      });
+    } catch (error) {
+      console.error("Blog Seed Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao popular posts iniciais" });
+    }
+  });
+
   app.get("/api/admin/blog/posts", requireAdmin, async (req, res) => {
     const { status, category, page, limit } = req.query;
     const pageNum = page ? parseInt(page as string) : 1;
