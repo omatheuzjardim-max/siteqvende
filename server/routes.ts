@@ -1218,7 +1218,7 @@ export async function registerRoutes(
 
   app.post("/api/admin/blog/generate", requireAdmin, async (req, res) => {
     try {
-      const { topic, category, targetService, sources } = req.body;
+      const { topic, category, targetService, targetTag, sources } = req.body;
       
       if (!topic || !category) {
         return res.status(400).json({ ok: false, message: "Tópico e Categoria são obrigatórios" });
@@ -1231,6 +1231,7 @@ export async function registerRoutes(
       const generated = await generateBlogPost({
         topic,
         category,
+        targetTag,
         ctaContext: targetService, // Map targetService to ctaContext
         sources: sources || [],
         existingPosts: existingPosts.map(p => p.slug)
