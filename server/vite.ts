@@ -15,8 +15,13 @@ export async function setupVite(server: Server, app: Express) {
     allowedHosts: true as const,
   };
 
+  const mode = process.env.NODE_ENV === "production" ? "production" : "development";
+  const configEnv = { command: "serve", mode } as const;
+  const resolvedConfig =
+    typeof viteConfig === "function" ? await viteConfig(configEnv) : viteConfig;
+
   const vite = await createViteServer({
-    ...viteConfig,
+    ...resolvedConfig,
     configFile: false,
     customLogger: {
       ...viteLogger,
@@ -25,7 +30,10 @@ export async function setupVite(server: Server, app: Express) {
         process.exit(1);
       },
     },
-    server: serverOptions,
+    server: {
+      ...(resolvedConfig?.server ?? {}),
+      ...serverOptions,
+    },
     appType: "custom",
   });
 

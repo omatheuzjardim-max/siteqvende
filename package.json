@@ -8,7 +8,8 @@
     "build": "tsx script/build.ts",
     "start": "NODE_ENV=production node dist/index.cjs",
     "check": "tsc",
-    "db:push": "node node_modules/drizzle-kit/bin.cjs push"
+    "db:push": "node node_modules/drizzle-kit/bin.cjs push",
+    "migrate:sqlite-to-postgres": "tsx scripts/migrate-sqlite-to-postgres.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

@@ -46,8 +46,12 @@ async function validateAndResolve(urlStr: string): Promise<string> {
   }
 
   // 2. Port Check (allow only 80, 443, or empty which implies default)
-  // Allow 5000 for local testing
-  if (url.port && !['80', '443', '5000'].includes(url.port)) {
+  // Allow configured local port for testing
+  const allowedPorts = ['80', '443', '5000'];
+  if (process.env.PORT) {
+    allowedPorts.push(String(process.env.PORT));
+  }
+  if (url.port && !allowedPorts.includes(url.port)) {
     throw new Error(`Porta não permitida: ${url.port}`);
   }
 

@@ -116,7 +116,7 @@ import { initScheduler } from "./blog/scheduler";
   });
 
   if (process.env.NODE_ENV !== "test") {
-    const port = 5000;
+    const port = Number(process.env.PORT) || 5000;
     httpServer.listen(port, () => {
       log(`serving on port ${port}`);
     });
