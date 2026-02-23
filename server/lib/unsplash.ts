@@ -38,8 +38,8 @@ export async function searchUnsplashImage(query: string, tags: string[] = []): P
   }
 
   try {
-    // Combine query with first tag for better context, max 30 chars
-    const searchTerms = `${query} ${tags[0] || ''}`.trim().substring(0, 30);
+    // Combine query with first tag for better context. Avoid over-truncating or results become generic.
+    const searchTerms = `${query} ${tags[0] || ''}`.trim().substring(0, 80);
     
     const result = await unsplash.search.getPhotos({
       query: searchTerms,

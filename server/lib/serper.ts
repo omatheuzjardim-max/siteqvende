@@ -199,8 +199,8 @@ export async function searchSerperImage(queryOrBrief: string | ImageBrief, tags:
       brief = queryOrBrief;
   }
 
-  // Try up to 2 search terms from the brief to find a good candidate
-  const attempts = brief.searchTerms.slice(0, 2);
+  // Try up to 4 search terms from the brief to reduce generic fallbacks
+  const attempts = brief.searchTerms.slice(0, 4);
   
   // If no search terms, fallback to tags
   if (attempts.length === 0 && tags.length > 0) {

@@ -351,12 +351,18 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
     const fixPrompt = `
       O artigo gerado tem problemas de SEO/Estrutura. Corrija-os mantendo o conteúdo rico.
       
+      JSON ATUAL GERADO (use como base e preserve os campos úteis, especialmente "imageBrief"):
+      ${JSON.stringify(result)}
+      
       ERROS A CORRIGIR:
       ${validation.errors.map(e => `- ${e}`).join("\n")}
       
       ${validation.warnings.map(w => `- ${w}`).join("\n")}
       
-      Retorne o JSON completo corrigido.
+      Regras:
+      - Preserve "imageBrief" e "relatedSlugs" se já estiverem coerentes.
+      - Corrija apenas o necessário para passar na validação.
+      - Retorne o JSON completo corrigido.
     `;
     
     // Try with next provider
@@ -394,6 +400,9 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
   if (!imageBrief || !imageBrief.subject || imageBrief.subject.length < 3) {
       console.log("[Generator] Image Brief weak or missing. Applying deterministic fallback based on title.");
       imageBrief = imageBrief || { searchTerms: [] };
+      if (!Array.isArray(imageBrief.searchTerms)) imageBrief.searchTerms = [];
+      if (!Array.isArray(imageBrief.mustHave)) imageBrief.mustHave = [];
+      if (!Array.isArray(imageBrief.mustAvoid)) imageBrief.mustAvoid = [];
       
       const t = params.topic.toLowerCase();
       
@@ -409,11 +418,17 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
           imageBrief.searchTerms.unshift("analytics dashboard", "data visualization");
           imageBrief.mustHave = ["dashboard", "graph"];
           imageBrief.mustAvoid = ["people meeting", "handshake"];
-      } else if (t.includes("wordpress") || t.includes("plugin") || t.includes("tema") || t.includes("site")) {
+      } else if (t.includes("wordpress") || t.includes("plugin") || t.includes("tema")) {
                 imageBrief.subject = "wordpress admin dashboard on laptop";
                 imageBrief.style = "photo";
                 imageBrief.searchTerms.unshift("wordpress dashboard", "web development");
                 imageBrief.mustHave = ["wordpress"];
+            } else if (t.includes("landing page") || t.includes("pagina de vendas") || t.includes("página de vendas")) {
+                imageBrief.subject = "high converting landing page wireframe on laptop";
+                imageBrief.style = isConcept ? "illustration" : "photo";
+                imageBrief.searchTerms.unshift("landing page conversion design", "website conversion optimization");
+                imageBrief.mustHave = ["landing page", "cta"];
+                imageBrief.mustAvoid = ["wordpress admin", "code editor"];
             } else if (t.includes("schema") || t.includes("structured data") || t.includes("rich snippet")) {
                 imageBrief.subject = "structured data schema diagram on screen";
                 imageBrief.style = "illustration"; 
