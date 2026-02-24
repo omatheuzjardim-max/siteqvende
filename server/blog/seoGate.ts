@@ -16,6 +16,19 @@ export const SEO_CONFIG = {
   requireCTA: true
 };
 
+function normalizeHeadingText(value: string): string {
+  return String(value || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function hasHeadingIntent(headings: string[], patterns: RegExp[]): boolean {
+  return headings.some((h) => patterns.some((rx) => rx.test(h)));
+}
+
 export function validateSeo(post: Partial<BlogPost>): SeoValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -53,18 +66,45 @@ export function validateSeo(post: Partial<BlogPost>): SeoValidationResult {
     errors.push(`Post deve ter pelo menos ${SEO_CONFIG.minH2} seções H2 (encontrado: ${h2Count}).`);
   }
 
-  // Check Required Sections
-  // We look for headers containing specific keywords
-  const hasQuandoUsar = $("h2, h3").filter((_, el) => $(el).text().toLowerCase().includes("quando usar")).length > 0;
-  const hasQuandoNaoUsar = $("h2, h3").filter((_, el) => $(el).text().toLowerCase().includes("quando não usar")).length > 0;
-  // Combine check: sometimes they are in the same section or separate
-  if (!hasQuandoUsar && !hasQuandoNaoUsar) {
-    errors.push("Faltam seções 'Quando usar' ou 'Quando não usar'.");
+  // Check Required Section Intents (semantic, not rigid heading labels)
+  const headings = $("h2, h3").map((_, el) => normalizeHeadingText($(el).text())).get().filter(Boolean);
+  const usageIntentPatterns = [
+    /\bquando usar\b/,
+    /\bcenarios?\b/,
+    /\bcases? de uso\b/,
+    /\baplicac(?:ao|oes)\b/,
+    /\bonde faz sentido\b/,
+    /\bquando vale\b/,
+    /\bonde usar\b/,
+  ];
+  const cautionIntentPatterns = [
+    /\bquando nao usar\b/,
+    /\bquando não usar\b/,
+    /\bquando evitar\b/,
+    /\bcontra.?indic/,
+    /\blimites?\b/,
+    /\berros?\b/,
+    /\barmadilhas?\b/,
+    /\bo que evitar\b/,
+  ];
+  const pitfallsIntentPatterns = [
+    /\berros? comuns?\b/,
+    /\barmadilhas?\b/,
+    /\bfalhas?\b/,
+    /\bequivocos?\b/,
+    /\bdeslizes?\b/,
+    /\bo que evitar\b/,
+  ];
+
+  const hasUsageIntent = hasHeadingIntent(headings, usageIntentPatterns);
+  const hasCautionIntent = hasHeadingIntent(headings, cautionIntentPatterns);
+  if (!hasUsageIntent && !hasCautionIntent) {
+    errors.push("Falta seção de contexto de uso (ex.: quando usar, cenários, limites ou quando evitar).");
   }
 
-  const hasErrosComuns = $("h2, h3").filter((_, el) => $(el).text().toLowerCase().includes("erros comuns")).length > 0;
-  if (!hasErrosComuns) {
-    errors.push("Falta seção 'Erros comuns'.");
+  const hasPitfallsIntent = hasHeadingIntent(headings, pitfallsIntentPatterns);
+  if (!hasPitfallsIntent) {
+    errors.push("Falta seção de erros/armadilhas (pode usar título alternativo, sem precisar ser 'Erros comuns').");
   }
 
   // Check Internal Links

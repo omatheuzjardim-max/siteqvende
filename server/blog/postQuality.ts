@@ -63,6 +63,54 @@ const GENERIC_EXCERPT_STARTS = [
   "vamos explicar",
 ];
 
+const GENERIC_INTRO_STARTS = [
+  "voce sabia que",
+  "você sabia que",
+  "neste guia",
+  "nesse guia",
+  "vamos explorar",
+  "neste artigo",
+  "nesse artigo",
+  "ao longo deste artigo",
+];
+
+const TEMPLATE_HEADING_PATTERNS = [
+  /\bo que e\b/,
+  /\bquando usar\b/,
+  /\bquando nao usar\b/,
+  /\bquando não usar\b/,
+  /contra.?indic/,
+  /\berros comuns\b/,
+  /\barmadilhas\b/,
+  /\bpasso a passo\b/,
+  /\bcomo aplicar\b/,
+  /\bconclusa[oã]\b/,
+];
+
+const GENERIC_HEADING_STARTS = [
+  "o que e",
+  "o que é",
+  "quando usar",
+  "quando nao usar",
+  "quando não usar",
+  "erros comuns",
+  "passo a passo",
+  "como aplicar",
+  "conclusao",
+  "conclusão",
+];
+
+const EXAMPLE_MARKERS = [
+  "por exemplo",
+  "exemplo:",
+  "ex.:",
+  "cenario real",
+  "cenário real",
+  "caso real",
+  "na pratica",
+  "na prática",
+];
+
 function normalizeText(value: any): string {
   return String(value || "")
     .toLowerCase()
@@ -205,6 +253,45 @@ function startsWithAny(text: string, phrases: string[]): boolean {
   return phrases.some((p) => n.startsWith(normalizeText(p)));
 }
 
+function headingTemplateMatchCount(headings: string[]): number {
+  return headings.filter((txt) => {
+    const n = normalizeText(txt);
+    return TEMPLATE_HEADING_PATTERNS.some((rx) => rx.test(n));
+  }).length;
+}
+
+function headingGenericStartsCount(headings: string[]): number {
+  return headings.filter((txt) => startsWithAny(txt, GENERIC_HEADING_STARTS)).length;
+}
+
+function extractSpecificityTerms(targetTag: string, title: string): string[] {
+  const base = Array.from(new Set([
+    ...tokenize(targetTag),
+    ...tokenize(title),
+  ])).filter((t) => t.length >= 4);
+
+  const hay = normalizeText(`${targetTag} ${title}`);
+  const extras = new Set<string>();
+
+  if (hay.includes("gtm") || hay.includes("google tag manager") || hay.includes("rastreamento")) {
+    ["gtm", "tag", "gatilho", "evento", "conversao", "conversão", "ga4", "datalayer", "pixel"].forEach((t) => extras.add(normalizeText(t)));
+  }
+  if (hay.includes("ga4") || hay.includes("analytics")) {
+    ["ga4", "evento", "conversao", "conversão", "relatorio", "relatório", "parametro", "exploracao", "exploração"].forEach((t) => extras.add(normalizeText(t)));
+  }
+  if (hay.includes("seo")) {
+    ["serp", "intencao", "intenção", "palavra-chave", "palavra chave", "indexacao", "indexação", "ranking", "search console"].forEach((t) => extras.add(normalizeText(t)));
+  }
+  if (hay.includes("whatsapp")) {
+    ["conversa", "mensagem", "lista", "grupo", "funil", "atendimento", "crm"].forEach((t) => extras.add(normalizeText(t)));
+  }
+  if (hay.includes("landing")) {
+    ["cta", "conversao", "conversão", "headline", "oferta", "prova social", "formulario", "formulário"].forEach((t) => extras.add(normalizeText(t)));
+  }
+
+  return Array.from(new Set([...base, ...Array.from(extras)])).filter((t) => t.length >= 3).slice(0, 18);
+}
+
 export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport {
   const seo = parseSeoParams(post.seoParams);
   const { keyphrase, source: focusKeyphraseSource } = deriveFocusKeyphrase(post, seo);
@@ -226,6 +313,7 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
   const bodyText = $("body").text().replace(/\s+/g, " ").trim();
   const firstParagraphText = $("p").first().text().replace(/\s+/g, " ").trim();
   const headingsText = $("h1,h2,h3").map((_, el) => $(el).text()).get().join(" | ");
+  const h2h3HeadingTexts = $("h2,h3").map((_, el) => $(el).text()).get().filter(Boolean);
   const allLinksInHtml = $("a").map((_, el) => $(el).attr("href") || "").get().filter(Boolean);
   const paragraphs = $("p").map((_, el) => $(el).text().replace(/\s+/g, " ").trim()).get().filter(Boolean);
   const sentences = bodyText.split(/(?<=[.!?])\s+/).filter(Boolean);
@@ -240,6 +328,7 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
   const normalizedBody = normalizeText(bodyText);
   const normalizedHeadings = normalizeText(headingsText);
   const normalizedIntro = normalizeText(firstParagraphText || bodyText.slice(0, 400));
+  const normalizedH2H3Headings = h2h3HeadingTexts.map((h) => normalizeText(h));
 
   const seoValidation = validateSeo({
     ...post,
@@ -695,7 +784,7 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
     const checks: PostQualityCheck[] = [];
     const h1Count = $("h1").length;
     const h2Count = $("h2").length;
-    const h2h3Texts = $("h2,h3").map((_, el) => $(el).text()).get().filter(Boolean);
+    const h2h3Texts = h2h3HeadingTexts;
     const h2h3FocusCoverage = h2h3Texts.filter((txt) => {
       const n = normalizeText(txt);
       return keyphraseNorm ? n.includes(keyphraseNorm) || containsAnyToken(n, keyphraseTokens) > 0 : false;
@@ -706,6 +795,16 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
       ? Math.max(8, Math.ceil(bodyWordCount / 90))
       : Math.max(5, Math.ceil(bodyWordCount / 180));
     const focusOverused = keyphraseNorm ? exactFocusOccurrencesInBody > focusOveruseThreshold : false;
+    const introLooksGeneric = startsWithAny(firstParagraphText || bodyText, GENERIC_INTRO_STARTS);
+    const templateHeadingMatches = headingTemplateMatchCount(h2h3Texts);
+    const genericHeadingStarts = headingGenericStartsCount(h2h3Texts);
+    const specificityTerms = extractSpecificityTerms(String(seo?.targetTag || post.category || ""), title || metaTitle);
+    const specificityHits = specificityTerms.length
+      ? specificityTerms.filter((term) => normalizedBody.includes(term) || normalizedHeadings.includes(term)).length
+      : 0;
+    const hasConcreteExampleMarker = EXAMPLE_MARKERS.some((m) => normalizedBody.includes(normalizeText(m)));
+    const numericSpecificityHits = (bodyText.match(/\b\d+(?:[.,]\d+)?\b/g) || []).length;
+    const lowSpecificityForLength = bodyWordCount >= 450 && specificityHits < Math.max(2, Math.min(5, Math.floor(specificityTerms.length / 4)));
     pushCheck(checks, {
       id: "content-presence",
       label: "Conteúdo presente",
@@ -791,6 +890,60 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
         : "Sem termo foco definido para medir repetição.",
       pointsIfPass: 2,
       pointsIfWarn: 1,
+      maxPoints: 2,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "intro-generic-opening",
+      label: "Introdução sem abertura genérica de automação",
+      ok: bodyText.length > 0 && !introLooksGeneric,
+      warn: bodyText.length > 0,
+      fail: bodyText.length === 0,
+      message: introLooksGeneric
+        ? "Introdução começa com fórmula genérica (ex.: 'Você sabia que...', 'Neste guia...')."
+        : "Abertura do texto está mais específica e menos previsível.",
+      pointsIfPass: 2,
+      pointsIfWarn: 0,
+      maxPoints: 2,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "headings-template-overuse",
+      label: "Subtítulos com variação editorial (sem template repetitivo)",
+      ok: h2h3Texts.length === 0 || (templateHeadingMatches <= 2 && genericHeadingStarts <= 2),
+      warn: h2h3Texts.length > 0 && (templateHeadingMatches <= 4 && genericHeadingStarts <= 4),
+      fail: h2h3Texts.length > 0 && (templateHeadingMatches > 4 || genericHeadingStarts > 4),
+      message: `H2/H3 template detectados: ${templateHeadingMatches}; inícios genéricos: ${genericHeadingStarts}.`,
+      pointsIfPass: 3,
+      pointsIfWarn: 1,
+      maxPoints: 3,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "content-specificity-by-theme",
+      label: "Conteúdo com sinais de especificidade técnica do tema",
+      ok: bodyWordCount === 0 || !specificityTerms.length || !lowSpecificityForLength,
+      warn: bodyWordCount > 0,
+      fail: false,
+      message: specificityTerms.length
+        ? `Sinais de especificidade detectados: ${specificityHits}/${specificityTerms.length} termos esperados (heurístico).`
+        : "Sem termos suficientes para medir especificidade temática.",
+      pointsIfPass: 3,
+      pointsIfWarn: 1,
+      maxPoints: 3,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "content-concrete-examples",
+      label: "Conteúdo inclui exemplos concretos / aplicação prática",
+      ok: hasConcreteExampleMarker || numericSpecificityHits >= 3,
+      warn: bodyWordCount > 0,
+      fail: bodyWordCount === 0,
+      message: hasConcreteExampleMarker || numericSpecificityHits >= 3
+        ? "Há sinais de exemplos/concretude no texto."
+        : "Faltam exemplos concretos, cenários ou detalhes práticos mais específicos.",
+      pointsIfPass: 2,
+      pointsIfWarn: 0,
       maxPoints: 2,
       source: "heuristic",
     });
@@ -1039,6 +1192,16 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
       ? Math.round(sentences.reduce((sum, s) => sum + s.split(/\s+/).filter(Boolean).length, 0) / sentences.length)
       : 0;
     const hasLists = $("ul,ol").length > 0;
+    const listItemCount = $("li").length;
+    const paragraphCount = paragraphs.length;
+    const listToParagraphRatio = paragraphCount > 0 ? listItemCount / paragraphCount : (listItemCount > 0 ? listItemCount : 0);
+    const listOveruse = listItemCount >= 12 && paragraphCount > 0 && listToParagraphRatio > 2.2;
+    const headingVarietyRatio = (() => {
+      const all = normalizedH2H3Headings.filter(Boolean);
+      if (all.length === 0) return 1;
+      const stems = all.map((h) => h.split(/\s+/).slice(0, 3).join(" "));
+      return new Set(stems).size / all.length;
+    })();
     const transitionTerms = ["porém","alem disso","além disso","portanto","assim","ou seja","por isso","enquanto","primeiro","depois","por fim"];
     const transitionHits = transitionTerms.filter((t) => normalizedBody.includes(normalizeText(t))).length;
 
@@ -1090,6 +1253,30 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
       maxPoints: 2,
       source: "heuristic",
     });
+    pushCheck(checks, {
+      id: "readability-heading-variety",
+      label: "Variedade de subtítulos (evita padrão repetitivo)",
+      ok: $("h2,h3").length === 0 || headingVarietyRatio >= 0.75,
+      warn: $("h2,h3").length > 0 && headingVarietyRatio >= 0.55,
+      fail: $("h2,h3").length > 0 && headingVarietyRatio < 0.55,
+      message: `Variedade de headings: ${Math.round(headingVarietyRatio * 100)}%.`,
+      pointsIfPass: 2,
+      pointsIfWarn: 1,
+      maxPoints: 2,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "readability-list-balance",
+      label: "Equilíbrio entre listas e explicação textual",
+      ok: !listOveruse,
+      warn: listItemCount > 0,
+      fail: false,
+      message: `Listas: ${listItemCount} itens; parágrafos: ${paragraphCount}; razão ~${listToParagraphRatio.toFixed(1)}.`,
+      pointsIfPass: 2,
+      pointsIfWarn: 1,
+      maxPoints: 2,
+      source: "heuristic",
+    });
     fieldScores.readability = buildFieldScore("readability", "Legibilidade", checks);
   }
 
@@ -1114,6 +1301,9 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
   if (fieldScores.coverImage.status !== "pass") recommendations.add("Revisar imagem de capa e auditoria (relevância/placeholder).");
   if (fieldScores.coverImageAlt.status !== "pass") recommendations.add("Definir ALT da capa descritivo com contexto do tema foco.");
   if (fieldScores.content.status !== "pass") recommendations.add("Reforçar estrutura do artigo (H2 obrigatórios, seções essenciais, CTA).");
+  if (fieldScores.content.checks.some((c) => ["intro-generic-opening","headings-template-overuse","content-specificity-by-theme","content-concrete-examples"].includes(c.id) && c.status !== "pass")) {
+    recommendations.add("Reduzir padrão de automação: variar subtítulos, remover aberturas genéricas e incluir exemplos práticos específicos.");
+  }
   if (fieldScores.readability.status !== "pass") recommendations.add("Melhorar legibilidade (parágrafos, frases e escaneabilidade).");
 
   const seoFields = ["title", "metaTitle", "metaDescription", "slug", "canonicalPath", "excerpt", "content", "internalLinks", "coverImage", "coverImageAlt"];

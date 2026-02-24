@@ -30,6 +30,7 @@ export interface GeneratedPost {
   metaDescription: string;
   canonicalPath?: string;
   coverImage?: string; // New
+  coverImageAlt?: string;
   sourceRefs: { url: string; title: string; accessDate: string }[];
   relatedSlugs?: string[];
   imageSearchTerms?: string[];
@@ -59,9 +60,9 @@ const SCORE_GUIDED_FIELD_THRESHOLDS: Record<string, number> = {
   slug: 75,
   canonicalPath: 75,
   excerpt: 70,
-  content: 70,
+  content: 78,
   internalLinks: 70,
-  readability: 65,
+  readability: 70,
 };
 
 const SCORE_GUIDED_FIELD_ORDER = [
@@ -876,18 +877,24 @@ export async function callOpenAI(systemPrompt: string, userPrompt: string, confi
 
 export const SYSTEM_PROMPT_TEMPLATE = `
     Você é um Editor Chefe de um blog de Marketing e Tecnologia.
-    Sua missão é criar um artigo PROFISSIONAL, denso e otimizado para SEO.
+    Sua missão é criar um artigo PROFISSIONAL, denso, original e otimizado para SEO.
     
-    ESTRUTURA OBRIGATÓRIA (HTML):
+    ESTRUTURA OBRIGATÓRIA (HTML, por intenção editorial — títulos de seção PODEM variar):
     1. <h1>Título Otimizado (SEO)</h1>
-    2. Introdução (Gatilho + Promessa).
-    3. <h2>O que é {{topic}}?</h2>
-    4. <h2>Quando usar (Cenários Reais)</h2> - Use <ul>
-    5. <h2>Quando NÃO usar (Contra-indicações)</h2> - Use <ul>
-    6. <h2>Erros comuns (Armadilhas)</h2>
-    7. <h2>Passo a Passo / Como aplicar</h2>
-    8. <h2>Conclusão</h2>
+    2. Introdução forte e específica (sem abertura genérica tipo "Você sabia que..." ou "Neste guia vamos explorar...").
+    3. Uma seção explicando conceito/base do tema (ex.: definição, visão prática, contexto).
+    4. Uma seção de cenários / onde faz sentido usar / aplicações reais (use <ul> quando ajudar).
+    5. Uma seção de limites / contra-indicações / quando evitar.
+    6. Uma seção de erros, falhas ou armadilhas (título livre; não precisa repetir "Erros comuns").
+    7. Uma seção de implementação (passos, framework, checklist ou plano de ação) com densidade técnica.
+    8. Conclusão + recomendação final.
     9. <div class="cta-box">...</div> (Use o contexto abaixo para criar um CTA persuasivo).
+    
+    REGRAS ANTI-TEMPLATE (IMPORTANTES):
+    - Evite repetir literalmente headings padrão em todo post ("Erros comuns", "Passo a passo", "Quando usar", "Quando não usar", etc.).
+    - Você PODE usar essas expressões se forem a melhor opção, mas priorize variação editorial natural.
+    - Evite introduções genéricas e previsíveis.
+    - Encorpore o texto com exemplos, detalhes práticos e contexto técnico do tema (não apenas listas superficiais).
     
     CONTEXTO DO CTA (Venda este serviço):
     "{{ctaContext}}"
@@ -904,7 +911,20 @@ export const SYSTEM_PROMPT_TEMPLATE = `
       - "mustHave": Lista de elementos obrigatórios (ex: ["laptop", "charts"])
       - "mustAvoid": Lista de elementos proibidos (ex: ["people selfie", "text", "messy"])
       - "searchTerms": 3 termos de busca em inglês (ex: ["analytics dashboard", "business meeting", "marketing strategy"])
-    
+
+    OBJETIVO DE QUALIDADE SEO (RÉGUA INTERNA):
+    - Não apenas "preencher campos": produza saída pensando em nota alta por campo.
+    - Tente deixar o máximo possível dos campos perto de 100/100:
+      * Título (H1): claro, específico, termo foco cedo, sem repetição desnecessária.
+      * Meta Title: 30-60 chars, termo foco cedo, diferente do H1 (melhor CTR).
+      * Meta Description: 140-165 chars, termo foco cedo, intenção/CTA, sem abertura genérica.
+      * Slug: curto, limpo, lowercase-hyphen, refletindo o tema.
+      * Canonical: "/blog/{slug}" coerente.
+      * Excerpt: 120-220 chars, específico e diferente da meta description.
+      * Conteúdo: headings fortes, termo foco no início e em subtítulos, boa estrutura.
+      * Conteúdo (editorial): evitar padrão repetitivo, incluir exemplos concretos e especificidade técnica.
+      * Links internos: 3-6 slugs reais relevantes e aplicáveis no conteúdo.
+
     Retorne APENAS JSON:
     {
       "htmlContent": "...",
@@ -913,6 +933,7 @@ export const SYSTEM_PROMPT_TEMPLATE = `
       "metaDescription": "...",
       "slug": "...",
       "canonicalPath": "/blog/seu-slug",
+      "coverImageAlt": "...", // alt editorial sugerido para a capa (descritivo + contexto do tema)
       "imageBrief": {
         "style": "...",
         "subject": "...",
@@ -985,6 +1006,14 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
     Regras extras de metadados:
     - Gere "excerpt" diferente de "metaDescription" quando possível (mais natural para card/lista).
     - Gere "canonicalPath" no formato "/blog/{slug}".
+    - Gere "coverImageAlt" descritivo (sem keyword stuffing), alinhado ao tema foco do post.
+
+    IMPORTANTE (score-guided writing):
+    - Seu objetivo não é apenas cumprir a estrutura.
+    - Seu objetivo é maximizar a qualidade dos campos de SEO (título, meta title, meta description, slug, canonical, excerpt, links internos, estrutura) e a naturalidade editorial.
+    - Antes de responder, revise mentalmente se cada campo está forte e específico (não genérico).
+    - Evite headings previsíveis em bloco e evite listas rasas sem explicação.
+    - Inclua exemplos e detalhes técnicos compatíveis com a tag principal.
   `;
 
   // 3. First Pass Generation
@@ -1017,8 +1046,26 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
     
     console.log(`[Editor Chefe] Switching to provider index ${nextProviderIndex} for review (Current: ${currentProviderIndex})`);
 
+    const preFixQuality = await evaluatePostQualityForGeneratedDraft({
+      title: result.metaTitle || params.topic,
+      slug: result.slug || "",
+      category: params.category,
+      content: result.htmlContent || "",
+      excerpt: result.excerpt || "",
+      metaTitle: result.metaTitle || "",
+      metaDescription: result.metaDescription || "",
+      canonicalPath: result.canonicalPath || "",
+      internalLinks: Array.isArray(result.relatedSlugs) ? result.relatedSlugs : [],
+      seoParams: {
+        targetTag: params.targetTag || params.category,
+        imageBrief: result.imageBrief,
+      },
+    });
+    const preFixTargets = pickScoreGuidedTargets(preFixQuality).slice(0, 6);
+
     const fixPrompt = `
       O artigo gerado tem problemas de SEO/Estrutura. Corrija-os mantendo o conteúdo rico.
+      Objetivo adicional: além de passar na validação, melhore a nota dos campos fracos o máximo possível (sem destruir o que já está bom).
       
       JSON ATUAL GERADO (use como base e preserve os campos úteis, especialmente "imageBrief"):
       ${JSON.stringify(result)}
@@ -1027,10 +1074,20 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
       ${validation.errors.map(e => `- ${e}`).join("\n")}
       
       ${validation.warnings.map(w => `- ${w}`).join("\n")}
+
+      CAMPOS COM SCORE BAIXO (priorize também):
+      ${preFixTargets.length
+        ? preFixTargets.map((t) => {
+            const problems = [...t.failedChecks.slice(0, 2), ...t.warnedChecks.slice(0, 2)];
+            return `- ${t.label} [${t.id}] ${t.score}/100 (alvo >= ${t.threshold})\n  ${problems.map((p) => `• ${p}`).join("\n  ")}`;
+          }).join("\n")
+        : "- Nenhum campo extra listado (foque nos erros de validação)."}
       
       Regras:
       - Preserve "imageBrief" e "relatedSlugs" se já estiverem coerentes.
       - Corrija apenas o necessário para passar na validação.
+      - Mas, se tocar em um campo, tente deixá-lo excelente (não apenas mínimo aceitável).
+      - Se houver problemas de conteúdo/legibilidade, reduza padrão de template e aumente especificidade prática.
       - Retorne o JSON completo corrigido.
     `;
     
@@ -1126,6 +1183,7 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
         - Preserve "imageBrief" e "relatedSlugs" se estiverem coerentes.
         - Não invente slugs em "relatedSlugs" (apenas ajuste se necessário).
         - Se o problema for de metadados, priorize corrigir metadados antes de reescrever HTML.
+        - Se Conteúdo/Legibilidade estiverem fracos, reduza headings padronizados, troque aberturas genéricas e adicione exemplos práticos/especificidade técnica.
         - Reescreva HTML somente se necessário para melhorar Conteúdo/Estrutura/Links internos/Legibilidade.
         - Retorne o JSON COMPLETO corrigido (mesmo formato original).
       `;
@@ -1207,6 +1265,7 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
     metaTitle: result.metaTitle,
     metaDescription: result.metaDescription,
     canonicalPath: result.canonicalPath,
+    coverImageAlt: result.coverImageAlt,
     coverImage: coverImage, 
     sourceRefs,
     relatedSlugs: result.relatedSlugs || [],
@@ -1314,11 +1373,15 @@ export async function reviewPostByQualityScores(
     ${existingCatalog.length ? existingCatalog.slice(0, 120).map((p) => `- ${p.slug} -> ${p.title}`).join("\n") : "(nenhum)"}
 
     REGRAS:
-    - Não altere a URL da imagem de capa ("coverImage"). Você PODE corrigir "coverImageAlt".
-    - Preserve o conteúdo bom e o estilo do artigo.
-    - Se "Links Internos" estiver entre os campos-alvo:
-      - ajuste "relatedSlugs" (3 a 6 slugs reais da lista)
-      - e insira links <a href="/blog/..."> no htmlContent, em contexto natural.
+      - Não altere a URL da imagem de capa ("coverImage"). Você PODE corrigir "coverImageAlt".
+      - Preserve o conteúdo bom e o estilo do artigo.
+      - Se "Conteúdo" ou "Legibilidade" estiverem com score baixo:
+        - reduza headings genéricos/padronizados;
+        - substitua aberturas genéricas;
+        - adicione exemplos concretos e mais especificidade técnica.
+      - Se "Links Internos" estiver entre os campos-alvo:
+        - ajuste "relatedSlugs" (3 a 6 slugs reais da lista)
+        - e insira links <a href="/blog/..."> no htmlContent, em contexto natural.
     - Se "coverImageAlt" estiver com nota baixa:
       - escreva um ALT descritivo, específico e alinhado ao termo foco (sem keyword stuffing).
     - Reescreva HTML somente se necessário para elevar score (conteúdo/links/legibilidade).
