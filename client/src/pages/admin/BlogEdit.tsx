@@ -12,9 +12,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
 import { BlogPostPreview } from "@/components/blog/BlogPostPreview";
-import { Loader2, Save, ArrowLeft, CheckCircle, AlertTriangle, Globe, Image as ImageIcon, Link2, RefreshCcw, Wand2 } from "lucide-react";
+import { Loader2, Save, ArrowLeft, CheckCircle, AlertTriangle, Globe, Image as ImageIcon, RefreshCcw, Wand2, Trash2 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   BLOG_CATEGORIES,
   BLOG_POST_STATUSES,
@@ -152,6 +153,7 @@ export default function BlogEdit() {
     errors: string[];
     warnings: string[];
   } | null>(null);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [persistedPostQuality, setPersistedPostQuality] = useState<PostQuality | null>(null);
   const [livePostQuality, setLivePostQuality] = useState<PostQuality | null>(null);
   const [qualityPreviewLoading, setQualityPreviewLoading] = useState(false);
@@ -614,32 +616,25 @@ export default function BlogEdit() {
     }
   });
 
-  const recalcLinksMutation = useMutation({
+  const deleteMutation = useMutation({
     mutationFn: async () => {
-      const res = await fetch(`/api/admin/blog/posts/${id}/recalculate-links`, { method: "POST" });
+      const res = await fetch(`/api/admin/blog/posts/${id}`, { method: "DELETE" });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Falha ao recalcular links internos");
+      if (!res.ok) throw new Error(data.message || "Falha ao excluir post");
       return data;
     },
     onSuccess: (data) => {
-      if (data?.post) {
-        const links = Array.isArray(data.post.internalLinks) ? data.post.internalLinks : [];
-        setFormData(prev => ({ ...prev, internalLinks: links }));
-        setInternalLinksInput(links.join(", "));
-        const linksQuality = extractPostQuality(data.post.seoParams);
-        setPersistedPostQuality(linksQuality);
-        setLivePostQuality(linksQuality);
-      }
+      setDeleteDialogOpen(false);
       queryClient.invalidateQueries({ queryKey: ["/api/admin/blog/posts"] });
-      queryClient.invalidateQueries({ queryKey: [`/api/admin/blog/posts/${id}`] });
       toast({
-        title: "Links internos recalculados",
-        description: data?.message || "Links internos atualizados.",
+        title: "Post excluído",
+        description: data?.message || "Post removido com sucesso.",
       });
+      setLocation("/admin/blog");
     },
     onError: (error: Error) => {
       toast({
-        title: "Erro ao recalcular links",
+        title: "Erro ao excluir post",
         description: error.message,
         variant: "destructive",
       });
@@ -658,6 +653,30 @@ export default function BlogEdit() {
 
   return (
     <AdminLayout>
+      <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Excluir Post</DialogTitle>
+            <DialogDescription>
+              Tem certeza que deseja excluir este post? Esta ação remove o registro no banco e não pode ser desfeita.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteDialogOpen(false)}>
+              Cancelar
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => deleteMutation.mutate()}
+              disabled={deleteMutation.isPending}
+            >
+              {deleteMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
+              Excluir
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <div className="flex flex-col h-[calc(100vh-100px)]">
         {/* Header */}
         <div className="flex justify-between items-start mb-8">
@@ -685,17 +704,6 @@ export default function BlogEdit() {
               >
                 {fixSeoScoreMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wand2 className="mr-2 h-4 w-4" />}
                 Corrigir SEO (Score)
-              </Button>
-            )}
-            {!isNew && (
-              <Button
-                variant="outline"
-                onClick={() => recalcLinksMutation.mutate()}
-                disabled={recalcLinksMutation.isPending}
-                className="bg-white"
-              >
-                {recalcLinksMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Link2 className="mr-2 h-4 w-4" />}
-                Recalcular Links
               </Button>
             )}
             {!isNew && (
@@ -736,6 +744,16 @@ export default function BlogEdit() {
                     <Globe className="mr-2 h-4 w-4" /> Publicar
                   </>
                 )}
+              </Button>
+            )}
+            {!isNew && (
+              <Button
+                variant="destructive"
+                onClick={() => setDeleteDialogOpen(true)}
+                disabled={deleteMutation.isPending}
+              >
+                {deleteMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
+                Excluir
               </Button>
             )}
           </div>

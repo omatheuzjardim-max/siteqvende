@@ -6,7 +6,7 @@ import { z } from "zod";
 import { AuditResponse, AuditErrorResponse } from "@shared/types";
 import { InsertDiagnostic, insertBlogPostSchema } from "@shared/schema";
 import { validateSeo, SEO_CONFIG } from "./blog/seoGate";
-import { generateBlogPost, suggestTopic, validateConnection, AIConfig, SYSTEM_PROMPT_TEMPLATE, reviewAndFixPost, resolveCoverImageForPostStrategy, buildRelatedSlugsFallback, deriveExcerptFromHtml, estimateReadingTimeFromHtml } from "./blog/generator";
+import { generateBlogPost, suggestTopic, validateConnection, AIConfig, SYSTEM_PROMPT_TEMPLATE, reviewAndFixPost, reviewPostByQualityScores, resolveCoverImageForPostStrategy, deriveExcerptFromHtml, estimateReadingTimeFromHtml } from "./blog/generator";
 import { blogPosts as initialPosts } from "../client/src/content/blog/posts";
 import dns from "dns";
 import { URL } from "url";
@@ -1258,6 +1258,72 @@ export async function registerRoutes(
     }
   });
 
+  app.post("/api/admin/blog/posts/:id/fix-seo-score", requireAdmin, async (req, res) => {
+    const id = parseInt(String(req.params.id));
+    if (isNaN(id)) return res.status(400).json({ ok: false, message: "ID inválido" });
+
+    const post = await storage.getBlogPost(id);
+    if (!post) return res.status(404).json({ ok: false, message: "Post não encontrado" });
+
+    try {
+      const result = await reviewPostByQualityScores(post);
+
+      if (result.error) {
+        return res.status(500).json({ ok: false, message: result.error });
+      }
+
+      if (!result.updates || Object.keys(result.updates).length === 0) {
+        return res.json({
+          ok: true,
+          message: result.reason || "Nenhuma correção por score necessária.",
+          skipped: true,
+          targetedFields: result.targetedFields || [],
+          qualityBefore: result.qualityBefore || null,
+          qualityAfter: result.qualityAfter || result.qualityBefore || null,
+          post: withPostQuality(post),
+        });
+      }
+
+      const updates: any = { ...result.updates };
+      if (updates.content) {
+        updates.content = injectIdsInContent(updates.content);
+        updates.toc = generateToc(updates.content);
+      }
+
+      const revalidated = validateSeo({
+        ...post,
+        ...updates,
+        content: updates.content || post.content,
+        internalLinks: updates.internalLinks ?? post.internalLinks,
+      } as any);
+
+      let seo = parseJsonValue<any>(post.seoParams, {});
+      seo = {
+        ...(seo || {}),
+        validationErrors: revalidated.errors,
+        validationWarnings: revalidated.warnings,
+      };
+
+      updates.seoParams = seo;
+      updates.status = revalidated.isValid ? (post.status === "published" ? "published" : "draft") : "review";
+
+      const updated = await storage.updateBlogPost(id, updates);
+
+      return res.json({
+        ok: true,
+        message: "Revisão SEO por score aplicada.",
+        skipped: false,
+        targetedFields: result.targetedFields || [],
+        qualityBefore: result.qualityBefore || null,
+        qualityAfter: result.qualityAfter || null,
+        post: withPostQuality(updated),
+      });
+    } catch (error) {
+      console.error("Score SEO Fix Error:", error);
+      return res.status(500).json({ ok: false, message: "Erro ao revisar SEO por score." });
+    }
+  });
+
   app.post("/api/admin/blog/posts/:id/fix-image", requireAdmin, async (req, res) => {
     const id = parseInt(String(req.params.id));
     if (isNaN(id)) return res.status(400).json({ ok: false, message: "ID inválido" });
@@ -1322,35 +1388,6 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Fix Image Error:", error);
       return res.status(500).json({ ok: false, message: "Erro ao gerar nova imagem para o post." });
-    }
-  });
-
-  app.post("/api/admin/blog/posts/:id/recalculate-links", requireAdmin, async (req, res) => {
-    const id = parseInt(String(req.params.id));
-    if (isNaN(id)) return res.status(400).json({ ok: false, message: "ID inválido" });
-
-    try {
-      const post = await storage.getBlogPost(id);
-      if (!post) return res.status(404).json({ ok: false, message: "Post não encontrado" });
-
-      const existingPosts = await storage.getAllBlogPostSlugs();
-      const allSlugs = existingPosts.map((p) => p.slug);
-      const links = buildRelatedSlugsFallback(post.title, allSlugs, post.slug);
-
-      const updated = await storage.updateBlogPost(id, {
-        internalLinks: links,
-      });
-
-      return res.json({
-        ok: true,
-        message: links.length
-          ? `Links internos recalculados (${links.length}).`
-          : "Nenhum link interno relacionado encontrado para este post.",
-        post: withPostQuality(updated),
-      });
-    } catch (error) {
-      console.error("Recalculate Internal Links Error:", error);
-      return res.status(500).json({ ok: false, message: "Erro ao recalcular links internos." });
     }
   });
 
