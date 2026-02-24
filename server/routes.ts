@@ -6,7 +6,7 @@ import { z } from "zod";
 import { AuditResponse, AuditErrorResponse } from "@shared/types";
 import { InsertDiagnostic, insertBlogPostSchema } from "@shared/schema";
 import { validateSeo, SEO_CONFIG } from "./blog/seoGate";
-import { generateBlogPost, suggestTopic, callOpenAI, validateConnection, AIConfig, SYSTEM_PROMPT_TEMPLATE, reviewAndFixPost } from "./blog/generator";
+import { generateBlogPost, suggestTopic, validateConnection, AIConfig, SYSTEM_PROMPT_TEMPLATE, reviewAndFixPost, resolveCoverImageForPostStrategy } from "./blog/generator";
 import { blogPosts as initialPosts } from "../client/src/content/blog/posts";
 import dns from "dns";
 import { URL } from "url";
@@ -76,6 +76,15 @@ const concurrencyMiddleware = (req: any, res: any, next: any) => {
   res.on('close', cleanup);
   
   next();
+};
+
+const normalizeBlogCategoryValue = (value: any): string => {
+  const raw = String(value || "").trim();
+  if (!raw) return BLOG_CATEGORIES[0]?.label || "Geral";
+  const byId = BLOG_CATEGORIES.find((c) => c.id === raw);
+  if (byId) return byId.label;
+  const byLabel = BLOG_CATEGORIES.find((c) => c.label.toLowerCase() === raw.toLowerCase());
+  return byLabel?.label || raw;
 };
 
 // Security Helpers (Moved to ./lib/fetcher.ts)
@@ -1033,6 +1042,7 @@ export async function registerRoutes(
   app.post("/api/admin/blog/posts", requireAdmin, async (req, res) => {
     try {
       const data = insertBlogPostSchema.parse(req.body);
+      data.category = normalizeBlogCategoryValue(data.category);
 
       // Generate TOC and Inject IDs if content is present
       if (data.content) {
@@ -1055,6 +1065,9 @@ export async function registerRoutes(
     if (isNaN(id)) return res.status(400).json({ ok: false, message: "ID inválido" });
     
     const updates = req.body;
+    if (updates.category !== undefined) {
+      updates.category = normalizeBlogCategoryValue(updates.category);
+    }
     
     // Generate TOC and Inject IDs if content is being updated
     if (updates.content) {
@@ -1196,6 +1209,68 @@ export async function registerRoutes(
     }
   });
 
+  app.post("/api/admin/blog/posts/:id/fix-image", requireAdmin, async (req, res) => {
+    const id = parseInt(String(req.params.id));
+    if (isNaN(id)) return res.status(400).json({ ok: false, message: "ID inválido" });
+
+    const post = await storage.getBlogPost(id);
+    if (!post) return res.status(404).json({ ok: false, message: "Post não encontrado" });
+
+    const seo = parseJsonValue<any>(post.seoParams, {});
+    const previousCoverImage = post.coverImage || null;
+
+    try {
+      const finalResolution = await resolveCoverImageForPostStrategy({
+        postId: post.id,
+        title: post.title,
+        category: post.category,
+        targetTag: seo?.targetTag || post.category,
+        excerpt: post.excerpt || seo?.metaDescription || "",
+        contentHtml: post.content || "",
+        currentCoverImage: previousCoverImage,
+        storedImageBrief: seo?.imageBrief,
+        storedImageSearchTerms: seo?.imageSearchTerms,
+      });
+
+      if (!finalResolution.coverImage || !finalResolution.imageResult) {
+        return res.status(422).json({
+          ok: false,
+          message: "Não encontrei imagem relevante no Google (Serper) para este post. Ajuste o título/brief e tente novamente.",
+        });
+      }
+
+      const updatedSeo = {
+        ...(seo || {}),
+        imageBrief: finalResolution.imageBrief,
+        imageResult: finalResolution.imageResult,
+      };
+
+      const updated = await storage.updateBlogPost(id, {
+        coverImage: finalResolution.coverImage,
+        seoParams: updatedSeo,
+      });
+
+      return res.json({
+        ok: true,
+        message: finalResolution.coverImage === previousCoverImage
+          ? "A IA retornou a mesma imagem. Clique novamente para tentar outra variação."
+          : "Imagem atualizada com sucesso.",
+        post: updated,
+        imageAudit: {
+          previousCoverImage,
+          newCoverImage: finalResolution.coverImage,
+          provider: finalResolution.imageResult?.provider || null,
+          query: finalResolution.imageResult?.query || null,
+          subject: finalResolution.imageBrief?.subject || null,
+          briefSource: finalResolution.briefSource,
+        },
+      });
+    } catch (error) {
+      console.error("Fix Image Error:", error);
+      return res.status(500).json({ ok: false, message: "Erro ao gerar nova imagem para o post." });
+    }
+  });
+
   app.post("/api/admin/blog/suggest", requireAdmin, async (req, res) => {
     try {
       const { category, context } = req.body;
@@ -1224,13 +1299,15 @@ export async function registerRoutes(
         return res.status(400).json({ ok: false, message: "Tópico e Categoria são obrigatórios" });
       }
 
+      const normalizedCategory = normalizeBlogCategoryValue(category);
+
       // Fetch existing posts for internal linking
       const existingPosts = await storage.getAllBlogPostSlugs();
 
       // 1. Generate Content
       const generated = await generateBlogPost({
         topic,
-        category,
+        category: normalizedCategory,
         targetTag,
         ctaContext: targetService, // Map targetService to ctaContext
         sources: sources || [],
@@ -1272,7 +1349,7 @@ export async function registerRoutes(
       const newPost = await storage.createBlogPost({
         ...generated,
         content: processedContent,
-        category,
+        category: normalizedCategory,
         author: authorPick.name, 
         authorRole: authorPick.role,
         authorBio: authorPick.bio,

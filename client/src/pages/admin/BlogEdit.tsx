@@ -12,7 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
 import { BlogPostPreview } from "@/components/blog/BlogPostPreview";
-import { Loader2, Save, ArrowLeft, CheckCircle, AlertTriangle, Globe } from "lucide-react";
+import { Loader2, Save, ArrowLeft, CheckCircle, AlertTriangle, Globe, Image as ImageIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { BLOG_CATEGORIES } from "@shared/constants";
@@ -46,6 +46,15 @@ export default function BlogEdit() {
     warnings: string[];
   } | null>(null);
 
+  const toCategorySelectValue = (value: string | null | undefined) => {
+    const raw = String(value || "").trim();
+    if (!raw) return BLOG_CATEGORIES[0]?.id || "conversao";
+    const byId = BLOG_CATEGORIES.find((c) => c.id === raw);
+    if (byId) return byId.id;
+    const byLabel = BLOG_CATEGORIES.find((c) => c.label.toLowerCase() === raw.toLowerCase());
+    return byLabel?.id || (BLOG_CATEGORIES[0]?.id || "conversao");
+  };
+
   // Fetch post data if editing
   const { data: post, isLoading: isLoadingPost } = useQuery<BlogPost>({
     queryKey: [`/api/admin/blog/posts/${id}`],
@@ -61,12 +70,26 @@ export default function BlogEdit() {
         metaDescription: post.metaDescription || "",
         excerpt: post.excerpt || "",
         coverImage: post.coverImage || "",
-        internalLinks: post.internalLinks || []
+        category: post.category || BLOG_CATEGORIES[0]?.id || "conversao",
+        internalLinks: Array.isArray(post.internalLinks)
+          ? post.internalLinks
+          : (typeof post.internalLinks === "string"
+              ? (() => {
+                  try { const parsed = JSON.parse(post.internalLinks as any); return Array.isArray(parsed) ? parsed : []; }
+                  catch { return []; }
+                })()
+              : [])
       });
       // Convert internalLinks array to string for input
-      if (Array.isArray(post.internalLinks)) {
-        setInternalLinksInput((post.internalLinks as string[]).join(", "));
-      }
+      const linksArray = Array.isArray(post.internalLinks)
+        ? (post.internalLinks as string[])
+        : (typeof post.internalLinks === "string"
+            ? (() => {
+                try { const parsed = JSON.parse(post.internalLinks as any); return Array.isArray(parsed) ? parsed : []; }
+                catch { return []; }
+              })()
+            : []);
+      setInternalLinksInput(linksArray.join(", "));
       
       // Load validation errors if present in seoParams
       let seo = post.seoParams as any;
@@ -209,6 +232,37 @@ export default function BlogEdit() {
     }
   });
 
+  const fixImageMutation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch(`/api/admin/blog/posts/${id}/fix-image`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Falha ao corrigir imagem");
+      return data;
+    },
+    onSuccess: (data) => {
+      if (data?.post) {
+        setFormData(prev => ({
+          ...prev,
+          coverImage: data.post.coverImage || prev.coverImage || "",
+          seoParams: data.post.seoParams ?? prev.seoParams,
+        }));
+      }
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/blog/posts"] });
+      queryClient.invalidateQueries({ queryKey: [`/api/admin/blog/posts/${id}`] });
+      toast({
+        title: "Imagem processada",
+        description: data?.message || "Imagem atualizada.",
+      });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Erro ao corrigir imagem",
+        description: error.message,
+        variant: "destructive",
+      });
+    }
+  });
+
   if (isLoadingPost) {
     return (
       <AdminLayout>
@@ -239,6 +293,17 @@ export default function BlogEdit() {
             </div>
           </div>
           <div className="flex gap-2 mt-8">
+            {!isNew && (
+              <Button
+                variant="outline"
+                onClick={() => fixImageMutation.mutate()}
+                disabled={fixImageMutation.isPending}
+                className="bg-white"
+              >
+                {fixImageMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ImageIcon className="mr-2 h-4 w-4" />}
+                Corrigir Imagem (IA)
+              </Button>
+            )}
             <Button 
               variant="outline" 
               onClick={() => saveMutation.mutate(formData)}
@@ -419,7 +484,7 @@ export default function BlogEdit() {
                     <div className="space-y-2">
                       <Label>Categoria</Label>
                       <Select 
-                        value={formData.category ?? undefined} 
+                        value={toCategorySelectValue(formData.category as any)} 
                         onValueChange={(val) => handleChange("category", val)}
                       >
                         <SelectTrigger>

@@ -34,6 +34,475 @@ export interface GeneratedPost {
   unsplashResult?: any;
 }
 
+function buildRelatedSlugsFallback(topic: string, existingSlugs: string[] = [], currentSlug?: string): string[] {
+  const normalize = (s: string) =>
+    String(s || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+  const stop = new Set(["como","para","com","sem","das","dos","uma","um","que","de","da","do","e","o","a"]);
+  const topicTokens = new Set(
+    normalize(topic)
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 4 && !stop.has(t))
+  );
+  const current = normalize(currentSlug || "");
+  return existingSlugs
+    .filter(Boolean)
+    .filter((slug) => normalize(slug) !== current)
+    .map((slug) => {
+      const slugTokens = normalize(slug).split(/[^a-z0-9]+/).filter(Boolean);
+      const hits = slugTokens.filter((t) => topicTokens.has(t)).length;
+      return { slug, hits };
+    })
+    .filter((x) => x.hits > 0)
+    .sort((a, b) => b.hits - a.hits)
+    .slice(0, 6)
+    .map((x) => x.slug);
+}
+
+function sanitizeRelatedSlugs(candidate: any, existingSlugs: string[] = [], currentSlug?: string, topic?: string): string[] {
+  const available = new Set((existingSlugs || []).map((s) => String(s || "").trim()).filter(Boolean));
+  const current = String(currentSlug || "").trim();
+  const raw = Array.isArray(candidate) ? candidate : [];
+  const cleaned = raw
+    .map((s) => String(s || "").trim())
+    .filter(Boolean)
+    .filter((s) => s !== current)
+    .filter((s) => available.has(s));
+  const unique = Array.from(new Set(cleaned)).slice(0, 8);
+  if (unique.length > 0) return unique;
+  return buildRelatedSlugsFallback(topic || "", existingSlugs, currentSlug);
+}
+
+export interface CoverImageResolution {
+  coverImage: string;
+  imageBrief: any;
+  imageResult: any;
+}
+
+export interface CoverImagePostStrategyResult extends CoverImageResolution {
+  briefSource: "ai_regenerated" | "stored" | "fallback";
+}
+
+export interface CoverImageRelevanceAssessment {
+  score: number;
+  decision: "ok" | "review" | "replace";
+  bucket: string | null;
+  hardReasons: string[];
+  softReasons: string[];
+  matchedKeywords: string[];
+  missingKeywords: string[];
+}
+
+const IMAGE_INTENT_BUCKETS: Array<{ key: string; topicTerms: string[]; expectedImageTerms: string[] }> = [
+  { key: "analytics", topicTerms: ["ga4", "analytics", "tag manager", "dados"], expectedImageTerms: ["analytics", "dashboard", "data", "graph"] },
+  { key: "wordpress", topicTerms: ["wordpress", "plugin", "tema"], expectedImageTerms: ["wordpress", "dashboard", "wp"] },
+  { key: "landing-page", topicTerms: ["landing page", "pagina de vendas", "página de vendas"], expectedImageTerms: ["landing", "conversion", "cta", "wireframe"] },
+  { key: "schema", topicTerms: ["schema", "structured data", "rich snippet"], expectedImageTerms: ["schema", "structured", "graph", "snippet"] },
+  { key: "seo-serp", topicTerms: ["seo", "ranking", "google", "serp"], expectedImageTerms: ["google", "search", "serp", "seo"] },
+  { key: "ads", topicTerms: ["ads", "campanha", "tráfego"], expectedImageTerms: ["marketing", "campaign", "ad", "chart", "growth"] },
+];
+
+const GENERIC_FALLBACK_SUBJECTS = new Set([
+  "modern office desk with laptop and coffee",
+]);
+
+const GENERIC_FALLBACK_QUERIES = new Set([
+  "modern office workspace",
+  "business laptop",
+]);
+
+const GENERIC_IMAGE_WORDS = [
+  "modern office",
+  "workspace",
+  "business laptop",
+  "coffee",
+  "corporate meeting",
+  "office desk",
+];
+
+const TECHNICAL_TOPIC_WORDS = [
+  "seo", "schema", "serp", "ga4", "analytics", "tag manager", "wordpress", "landing page", "meta description", "canonical"
+];
+
+const normalizeImageText = (value: any) =>
+  String(value || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+
+const textIncludesAny = (text: string, terms: string[]) => terms.some((term) => text.includes(normalizeImageText(term)));
+
+export function assessCoverImageRelevance(params: {
+  topic: string;
+  targetTag?: string;
+  coverImage?: string | null;
+  imageBrief?: any;
+  imageResult?: any;
+}): CoverImageRelevanceAssessment {
+  const topicText = normalizeImageText(`${params.topic || ""} ${params.targetTag || ""}`);
+  const imageBrief = params.imageBrief || {};
+  const imageResult = params.imageResult || {};
+  const subject = normalizeImageText(imageBrief?.subject);
+  const query = normalizeImageText(imageResult?.query);
+  const provider = normalizeImageText(imageResult?.provider);
+  const coverUrl = normalizeImageText(params.coverImage);
+  const searchTerms = Array.isArray(imageBrief?.searchTerms)
+    ? imageBrief.searchTerms.map((v: any) => normalizeImageText(v)).filter(Boolean)
+    : [];
+  const haystack = [subject, query, ...searchTerms].filter(Boolean).join(" | ");
+
+  const hardReasons: string[] = [];
+  const softReasons: string[] = [];
+  const matchedKeywords: string[] = [];
+  const missingKeywords: string[] = [];
+
+  if (!coverUrl) {
+    hardReasons.push("sem-cover-image");
+  }
+  if (coverUrl.includes("placehold.co") || coverUrl.includes("placeholder")) {
+    hardReasons.push("placeholder");
+  }
+  if (provider === "placeholder") {
+    hardReasons.push("provider-placeholder");
+  }
+
+  if (!provider && coverUrl) softReasons.push("sem-auditoria-imageResult");
+  if (!imageBrief || typeof imageBrief !== "object" || !subject) softReasons.push("sem-imageBrief");
+  if (searchTerms.length === 0) softReasons.push("searchTerms-ausente");
+
+  if (GENERIC_FALLBACK_SUBJECTS.has(subject) || GENERIC_FALLBACK_QUERIES.has(query)) {
+    hardReasons.push("fallback-generico-detectado");
+  }
+
+  const bucket = IMAGE_INTENT_BUCKETS.find((b) => textIncludesAny(topicText, b.topicTerms)) || null;
+  if (bucket) {
+    for (const term of bucket.expectedImageTerms) {
+      if (haystack.includes(normalizeImageText(term))) matchedKeywords.push(term);
+      else missingKeywords.push(term);
+    }
+    if (matchedKeywords.length === 0) {
+      softReasons.push(`mismatch-bucket-${bucket.key}`);
+    } else if (matchedKeywords.length < Math.ceil(bucket.expectedImageTerms.length / 2)) {
+      softReasons.push(`mismatch-bucket-${bucket.key}-parcial`);
+    }
+  }
+
+  if (textIncludesAny(topicText, TECHNICAL_TOPIC_WORDS) && textIncludesAny(haystack, GENERIC_IMAGE_WORDS) && matchedKeywords.length === 0) {
+    softReasons.push("mismatch-topico-tecnico-vs-imagem-generica");
+  }
+
+  let score = 100;
+  score -= hardReasons.length * 30;
+  score -= softReasons.length * 10;
+  if (bucket && bucket.expectedImageTerms.length > 0) {
+    const ratio = matchedKeywords.length / bucket.expectedImageTerms.length;
+    if (ratio < 0.5) score -= 20;
+    else if (ratio < 0.75) score -= 10;
+  }
+  score = Math.max(0, Math.min(100, score));
+
+  let decision: CoverImageRelevanceAssessment["decision"] = "ok";
+  if (hardReasons.length > 0) decision = "replace";
+  else if (score < 65) decision = "review";
+
+  return {
+    score,
+    decision,
+    bucket: bucket?.key || null,
+    hardReasons: Array.from(new Set(hardReasons)),
+    softReasons: Array.from(new Set(softReasons)),
+    matchedKeywords: Array.from(new Set(matchedKeywords)),
+    missingKeywords: Array.from(new Set(missingKeywords)),
+  };
+}
+
+export async function resolveCoverImageForTopic(params: {
+  topic: string;
+  targetTag?: string;
+  imageBrief?: any;
+  imageSearchTerms?: string[];
+  excludeUrls?: string[];
+  allowUnsplashFallback?: boolean;
+  allowPlaceholderFallback?: boolean;
+  serperDomainMode?: "strict" | "broad";
+}): Promise<CoverImageResolution> {
+  let coverImage = "";
+  let imageResult: any = null;
+  let imageBrief = params.imageBrief || (params.imageSearchTerms ? { searchTerms: params.imageSearchTerms } : null);
+
+  // Deterministic Fallback if Brief is Weak/Missing
+  if (!imageBrief || !imageBrief.subject || imageBrief.subject.length < 3) {
+      console.log("[Generator] Image Brief weak or missing. Applying deterministic fallback based on title.");
+      imageBrief = imageBrief || { searchTerms: [] };
+      if (!Array.isArray(imageBrief.searchTerms)) imageBrief.searchTerms = [];
+      if (!Array.isArray(imageBrief.mustHave)) imageBrief.mustHave = [];
+      if (!Array.isArray(imageBrief.mustAvoid)) imageBrief.mustAvoid = [];
+      
+      const t = params.topic.toLowerCase();
+      
+      // Heuristics
+      const isConcept = t.includes("o que é") || t.includes("conceito") || t.includes("arquitetura") || t.includes("significa");
+      const isComparison = t.includes("vs") || t.includes("diferença") || t.includes("melhores");
+
+      if (t.includes("ga4") || t.includes("analytics") || t.includes("tag manager") || t.includes("dados")) {
+          imageBrief.subject = "analytics dashboard on laptop screen";
+          imageBrief.style = isConcept ? "illustration" : "photo";
+          imageBrief.searchTerms.unshift("analytics dashboard", "data visualization");
+          imageBrief.mustHave = ["dashboard", "graph"];
+          imageBrief.mustAvoid = ["people meeting", "handshake"];
+      } else if (t.includes("wordpress") || t.includes("plugin") || t.includes("tema")) {
+          imageBrief.subject = "wordpress admin dashboard on laptop";
+          imageBrief.style = "photo";
+          imageBrief.searchTerms.unshift("wordpress dashboard", "web development");
+          imageBrief.mustHave = ["wordpress"];
+      } else if (t.includes("landing page") || t.includes("pagina de vendas") || t.includes("página de vendas")) {
+          imageBrief.subject = "high converting landing page wireframe on laptop";
+          imageBrief.style = isConcept ? "illustration" : "photo";
+          imageBrief.searchTerms.unshift("landing page conversion design", "website conversion optimization");
+          imageBrief.mustHave = ["landing page", "cta"];
+          imageBrief.mustAvoid = ["wordpress admin", "code editor"];
+      } else if (t.includes("schema") || t.includes("structured data") || t.includes("rich snippet")) {
+          imageBrief.subject = "structured data schema diagram on screen";
+          imageBrief.style = "illustration"; 
+          imageBrief.searchTerms.unshift("schema.org markup", "structured data graph", "seo technical");
+          imageBrief.mustHave = ["diagram", "graph", "nodes"];
+          imageBrief.mustAvoid = ["code", "laptop only", "random programming"];
+      } else if (t.includes("seo") || t.includes("ranking") || t.includes("google") || t.includes("serp")) {
+          imageBrief.subject = "google search results page on monitor";
+          imageBrief.style = isComparison ? "illustration" : "photo"; 
+          imageBrief.searchTerms.unshift("google search results", "seo analysis");
+          imageBrief.mustHave = ["search results", "google"];
+      } else if (t.includes("whatsapp") || t.includes("comunidade") || t.includes("comunidades") || t.includes("grupo") || t.includes("grupos")) {
+          imageBrief.subject = "whatsapp chat community on smartphone screen";
+          imageBrief.style = "photo";
+          imageBrief.searchTerms.unshift("whatsapp marketing community", "whatsapp chat smartphone", "messaging community marketing");
+          imageBrief.mustHave = ["smartphone", "chat"];
+          imageBrief.mustAvoid = [...(Array.isArray(imageBrief.mustAvoid) ? imageBrief.mustAvoid : []), "celebrity", "red carpet", "portrait", "actress", "actor"];
+      } else if (t.includes("ads") || t.includes("campanha") || t.includes("tráfego")) {
+          imageBrief.subject = "marketing campaign performance graph";
+          imageBrief.style = "illustration";
+          imageBrief.searchTerms.unshift("digital marketing growth", "ad performance chart");
+          imageBrief.mustHave = ["chart", "growth"];
+      } else {
+          imageBrief.subject = "modern office desk with laptop and coffee";
+          imageBrief.style = "photo";
+          imageBrief.searchTerms.unshift("modern office workspace", "business laptop");
+      }
+      
+      console.log(`[Generator] Fallback Brief Applied: ${JSON.stringify(imageBrief)}`);
+  }
+
+  // Ensure we always have at least one search term for Serper/Unsplash
+  if (imageBrief) {
+      if (!Array.isArray(imageBrief.searchTerms)) {
+          imageBrief.searchTerms = [];
+      }
+      if (imageBrief.searchTerms.length === 0) {
+          if (imageBrief.subject && imageBrief.subject.length > 0) {
+              imageBrief.searchTerms.push(imageBrief.subject);
+          }
+          if (!imageBrief.searchTerms.length) {
+              imageBrief.searchTerms.push(params.topic);
+          } else {
+              imageBrief.searchTerms.push(params.topic);
+          }
+      }
+  }
+
+  if (imageBrief && imageBrief.searchTerms && imageBrief.searchTerms.length > 0) {
+      const tags = params.targetTag ? [params.targetTag] : [];
+
+      const norm = (s: string) => String(s || "")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      const candidateTerms: string[] = [];
+      const pushTerm = (term?: string | null) => {
+        const value = String(term || "").trim();
+        if (!value) return;
+        candidateTerms.push(value);
+      };
+
+      // 1) Terms from the brief generated by AI (priority)
+      for (const term of imageBrief.searchTerms) pushTerm(term);
+      // 2) Subject and simplified variants
+      pushTerm(imageBrief.subject);
+      // 3) Topic/tag combinations for fallback recovery
+      if (params.targetTag) pushTerm(`${params.targetTag} ${params.topic}`);
+      pushTerm(params.topic);
+      if (params.targetTag) pushTerm(params.targetTag);
+      // 4) Shorter topic variant (helps when title is long/marketing-heavy)
+      const topicShort = params.topic.split(/[:\-|]/)[0]?.trim();
+      if (topicShort && topicShort !== params.topic) pushTerm(topicShort);
+
+      const seen = new Set<string>();
+      const uniqueTerms = candidateTerms.filter((t) => {
+        const k = norm(t);
+        if (!k || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      }).slice(0, 8);
+
+      const allowUnsplashFallback = params.allowUnsplashFallback !== false;
+      const allowPlaceholderFallback = params.allowPlaceholderFallback !== false;
+
+      for (let i = 0; i < uniqueTerms.length; i++) {
+        const primaryTerm = uniqueTerms[i];
+        const rotatedTerms = [primaryTerm, ...uniqueTerms.filter((t) => t !== primaryTerm)].slice(0, 4);
+        const attemptBrief = { ...imageBrief, searchTerms: rotatedTerms };
+
+        const serperData = await searchSerperImage(attemptBrief, tags, {
+          excludeUrls: params.excludeUrls,
+          domainMode: params.serperDomainMode || "strict",
+          titleHint: params.topic,
+        });
+        if (serperData) {
+            coverImage = serperData.url;
+            imageResult = { provider: "serper", ...serperData, query: primaryTerm };
+            imageBrief.searchTerms = rotatedTerms;
+            break;
+        }
+
+        if (allowUnsplashFallback) {
+          console.log(`Serper returned no safe image for '${primaryTerm}'. Trying Unsplash...`);
+          const unsplashData = await searchUnsplashImage(primaryTerm, tags, { excludeUrls: params.excludeUrls });
+          if (unsplashData) {
+             coverImage = unsplashData.url;
+             imageResult = { provider: "unsplash", ...unsplashData, query: primaryTerm };
+             imageBrief.searchTerms = rotatedTerms;
+             break;
+          }
+        }
+      }
+
+      if (!coverImage && allowPlaceholderFallback) {
+         coverImage = "https://placehold.co/1200x630/e2e8f0/1e293b.png?text=Site%20%26%20Lead";
+         imageResult = { provider: "placeholder", url: coverImage, reason: "all_queries_exhausted" };
+      }
+  }
+
+  return { coverImage, imageBrief, imageResult };
+}
+
+async function regenerateImageBriefFromPostContent(params: {
+  title: string;
+  category?: string;
+  excerpt?: string;
+  contentHtml?: string;
+}): Promise<any | undefined> {
+  try {
+    const $ = cheerio.load(params.contentHtml || "");
+    const contentText = $("body").text().replace(/\s+/g, " ").trim().slice(0, 2200);
+    const imageBriefPrompt = `
+Você é diretor(a) de arte editorial para blog de marketing/tecnologia.
+Crie APENAS JSON com um imageBrief para a imagem de capa de um artigo.
+
+TÍTULO: ${params.title}
+CATEGORIA: ${params.category || ""}
+EXCERTO: ${params.excerpt || ""}
+CONTEÚDO (trecho): ${contentText}
+
+Regras:
+- A imagem precisa representar o tema do artigo (não pessoa famosa aleatória, não retrato de celebridade).
+- Evite imagens genéricas de "office desk" se o tema for específico.
+- Prefira termos de busca em inglês.
+- Se o tema for WhatsApp/comunidade, foque em smartphone/chat/comunidade e NÃO retrato/celebridade.
+
+Retorne JSON:
+{
+  "imageBrief": {
+    "style": "photo|illustration|diagram|3d",
+    "subject": "string",
+    "mood": "string",
+    "mustHave": ["..."],
+    "mustAvoid": ["..."],
+    "searchTerms": ["...", "...", "..."]
+  }
+}`;
+    const aiRaw = await callOpenAI("Você responde somente JSON válido.", imageBriefPrompt);
+    const parsed = parseJson(aiRaw);
+    const briefCandidate = parsed?.imageBrief || parsed;
+    if (!briefCandidate || typeof briefCandidate !== "object") return undefined;
+
+    const existingTerms = Array.isArray(briefCandidate.searchTerms) ? briefCandidate.searchTerms : [];
+    // Force exact-title search first (same behavior used in manual fix)
+    briefCandidate.searchTerms = [params.title, ...existingTerms].filter(Boolean);
+    return briefCandidate;
+  } catch (error) {
+    console.warn("[Generator] Failed to regenerate imageBrief from post content.", error);
+    return undefined;
+  }
+}
+
+export async function resolveCoverImageForPostStrategy(params: {
+  postId?: number;
+  title: string;
+  category?: string;
+  targetTag?: string;
+  excerpt?: string;
+  contentHtml?: string;
+  currentCoverImage?: string | null;
+  storedImageBrief?: any;
+  storedImageSearchTerms?: string[];
+}): Promise<CoverImagePostStrategyResult> {
+  const allPosts = await storage.listBlogPosts({ limit: 1000 });
+  const excludeUrls = allPosts
+    .filter((p) => (typeof params.postId === "number" ? p.id !== params.postId : true))
+    .map((p) => p.coverImage)
+    .filter((u): u is string => !!u && typeof u === "string");
+  if (params.currentCoverImage) excludeUrls.push(params.currentCoverImage);
+
+  const regeneratedImageBrief = await regenerateImageBriefFromPostContent({
+    title: params.title,
+    category: params.category,
+    excerpt: params.excerpt,
+    contentHtml: params.contentHtml,
+  });
+
+  const firstPass = await resolveCoverImageForTopic({
+    topic: params.title,
+    targetTag: params.targetTag || params.category,
+    imageBrief: regeneratedImageBrief || params.storedImageBrief,
+    imageSearchTerms: params.storedImageSearchTerms,
+    excludeUrls,
+    allowUnsplashFallback: false,
+    allowPlaceholderFallback: false,
+    serperDomainMode: "broad",
+  });
+
+  // Retry once without any prior brief if no result, to force deterministic term construction from title/tag.
+  const finalResolution =
+    firstPass.coverImage && firstPass.imageResult
+      ? firstPass
+      : await resolveCoverImageForTopic({
+          topic: params.title,
+          targetTag: params.targetTag || params.category,
+          imageBrief: undefined,
+          imageSearchTerms: [],
+          excludeUrls,
+          allowUnsplashFallback: false,
+          allowPlaceholderFallback: false,
+          serperDomainMode: "broad",
+        });
+
+  const briefSource: CoverImagePostStrategyResult["briefSource"] = regeneratedImageBrief
+    ? "ai_regenerated"
+    : params.storedImageBrief
+      ? "stored"
+      : "fallback";
+
+  return {
+    ...finalResolution,
+    briefSource,
+  };
+}
+
 async function fetchSourceContent(url: string): Promise<{ url: string; title: string; text: string; html: string } | null> {
   try {
     const timeout = new Promise<never>((_, reject) => 
@@ -323,6 +792,16 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
     ${sourceContents.map((s, i) => `[Fonte ${i+1}: ${s.title}]
     ${s.text.substring(0, 2500)}...
     `).join("\n\n")}
+
+    LINKS INTERNOS DISPONÍVEIS (SLUGS REAIS JÁ EXISTENTES NO BLOG):
+    ${params.existingPosts && params.existingPosts.length
+      ? params.existingPosts.slice(0, 120).join(", ")
+      : "(nenhum ainda)"}
+
+    Regra obrigatória para "relatedSlugs":
+    - Retorne de 3 a 6 slugs SOMENTE da lista acima.
+    - Não invente slugs.
+    - Escolha apenas links realmente relacionados ao tema.
   `;
 
   // 3. First Pass Generation
@@ -330,6 +809,13 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
   let result = parseJson(generationResult.content);
   
   if (!result) return mockFallback(params, generationResult.error || "Failed to parse AI response");
+
+  result.relatedSlugs = sanitizeRelatedSlugs(
+    result.relatedSlugs,
+    params.existingPosts || [],
+    result.slug,
+    result.metaTitle || params.topic
+  );
 
   // 4. "Editor Chefe" - Auto-Correction Loop (1 Pass)
   const validation = validateSeo({
@@ -379,124 +865,44 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
       // SAFE MERGE: Only overwrite if fixedResult has valid content
       if (fixedResult.htmlContent && fixedResult.htmlContent.length > 50) {
           result = fixedResult; // Accept fixes
+          result.relatedSlugs = sanitizeRelatedSlugs(
+            result.relatedSlugs,
+            params.existingPosts || [],
+            result.slug,
+            result.metaTitle || params.topic
+          );
           console.log("[Editor Chefe] Fixes applied successfully.");
       } else {
           console.warn("[Editor Chefe] Fixed result had empty content. Discarding fixes to preserve original.");
           // We can at least try to apply metadata fixes if content failed
           if (fixedResult.metaTitle) result.metaTitle = fixedResult.metaTitle;
           if (fixedResult.metaDescription) result.metaDescription = fixedResult.metaDescription;
+          if (fixedResult.relatedSlugs) {
+            result.relatedSlugs = sanitizeRelatedSlugs(
+              fixedResult.relatedSlugs,
+              params.existingPosts || [],
+              result.slug,
+              (fixedResult.metaTitle || result.metaTitle || params.topic)
+            );
+          }
       }
     }
   }
 
-  // 5. Image Generation (Serper -> Unsplash -> Fallback)
-  let coverImage = "";
-  let imageResult: any = null;
-  
-  // Extract brief or fallback to legacy search terms
-  let imageBrief = result.imageBrief || (result.imageSearchTerms ? { searchTerms: result.imageSearchTerms } : null);
-
-  // Deterministic Fallback if Brief is Weak/Missing
-  if (!imageBrief || !imageBrief.subject || imageBrief.subject.length < 3) {
-      console.log("[Generator] Image Brief weak or missing. Applying deterministic fallback based on title.");
-      imageBrief = imageBrief || { searchTerms: [] };
-      if (!Array.isArray(imageBrief.searchTerms)) imageBrief.searchTerms = [];
-      if (!Array.isArray(imageBrief.mustHave)) imageBrief.mustHave = [];
-      if (!Array.isArray(imageBrief.mustAvoid)) imageBrief.mustAvoid = [];
-      
-      const t = params.topic.toLowerCase();
-      
-      // Heuristics
-      // Intent detection
-      const isHowTo = t.includes("como") || t.includes("tutorial") || t.includes("passo a passo") || t.includes("guia");
-      const isConcept = t.includes("o que é") || t.includes("conceito") || t.includes("arquitetura") || t.includes("significa");
-      const isComparison = t.includes("vs") || t.includes("diferença") || t.includes("melhores");
-
-      if (t.includes("ga4") || t.includes("analytics") || t.includes("tag manager") || t.includes("dados")) {
-          imageBrief.subject = "analytics dashboard on laptop screen";
-          imageBrief.style = isConcept ? "illustration" : "photo"; // Concept = Illustration, How-to = Photo
-          imageBrief.searchTerms.unshift("analytics dashboard", "data visualization");
-          imageBrief.mustHave = ["dashboard", "graph"];
-          imageBrief.mustAvoid = ["people meeting", "handshake"];
-      } else if (t.includes("wordpress") || t.includes("plugin") || t.includes("tema")) {
-                imageBrief.subject = "wordpress admin dashboard on laptop";
-                imageBrief.style = "photo";
-                imageBrief.searchTerms.unshift("wordpress dashboard", "web development");
-                imageBrief.mustHave = ["wordpress"];
-            } else if (t.includes("landing page") || t.includes("pagina de vendas") || t.includes("página de vendas")) {
-                imageBrief.subject = "high converting landing page wireframe on laptop";
-                imageBrief.style = isConcept ? "illustration" : "photo";
-                imageBrief.searchTerms.unshift("landing page conversion design", "website conversion optimization");
-                imageBrief.mustHave = ["landing page", "cta"];
-                imageBrief.mustAvoid = ["wordpress admin", "code editor"];
-            } else if (t.includes("schema") || t.includes("structured data") || t.includes("rich snippet")) {
-                imageBrief.subject = "structured data schema diagram on screen";
-                imageBrief.style = "illustration"; 
-                imageBrief.searchTerms.unshift("schema.org markup", "structured data graph", "seo technical");
-                imageBrief.mustHave = ["diagram", "graph", "nodes"];
-                imageBrief.mustAvoid = ["code", "laptop only", "random programming"];
-            } else if (t.includes("seo") || t.includes("ranking") || t.includes("google") || t.includes("serp")) {
-                imageBrief.subject = "google search results page on monitor";
-                imageBrief.style = isComparison ? "illustration" : "photo"; 
-                imageBrief.searchTerms.unshift("google search results", "seo analysis");
-                imageBrief.mustHave = ["search results", "google"];
-      } else if (t.includes("ads") || t.includes("campanha") || t.includes("tráfego")) {
-          imageBrief.subject = "marketing campaign performance graph";
-          imageBrief.style = "illustration";
-          imageBrief.searchTerms.unshift("digital marketing growth", "ad performance chart");
-          imageBrief.mustHave = ["chart", "growth"];
-      } else {
-          imageBrief.subject = "modern office desk with laptop and coffee";
-          imageBrief.style = "photo";
-          imageBrief.searchTerms.unshift("modern office workspace", "business laptop");
-      }
-      
-      console.log(`[Generator] Fallback Brief Applied: ${JSON.stringify(imageBrief)}`);
-  }
-
-  // Ensure we always have at least one search term for Serper/Unsplash
-  if (imageBrief) {
-      if (!Array.isArray(imageBrief.searchTerms)) {
-          imageBrief.searchTerms = [];
-      }
-      if (imageBrief.searchTerms.length === 0) {
-          if (imageBrief.subject && imageBrief.subject.length > 0) {
-              imageBrief.searchTerms.push(imageBrief.subject);
-          }
-          if (!imageBrief.searchTerms.length) {
-              imageBrief.searchTerms.push(params.topic);
-          } else {
-              imageBrief.searchTerms.push(params.topic);
-          }
-      }
-  }
-
-  if (imageBrief && imageBrief.searchTerms && imageBrief.searchTerms.length > 0) {
-      const query = imageBrief.searchTerms[0] || params.topic;
-      const tags = params.targetTag ? [params.targetTag] : [];
-
-      // 1. Try Serper (Brand Safe + Smart Scoring)
-      const serperData = await searchSerperImage(imageBrief, tags);
-      
-      if (serperData) {
-          coverImage = serperData.url;
-          imageResult = { provider: "serper", ...serperData, query: imageBrief.searchTerms[0] };
-      } 
-      // 2. Try Unsplash (Fallback)
-      else {
-          console.log("Serper returned no safe image (or key missing). Trying Unsplash...");
-          const unsplashData = await searchUnsplashImage(query, tags);
-          
-          if (unsplashData) {
-             coverImage = unsplashData.url;
-             imageResult = { provider: "unsplash", ...unsplashData, query };
-          } else {
-             // 3. Final Fallback (Placeholder)
-             coverImage = "https://placehold.co/1200x630/e2e8f0/1e293b.png?text=Site%20%26%20Lead";
-             imageResult = { provider: "placeholder", url: coverImage };
-          }
-      }
-  }
+  // 5. Image Generation (same strategy as manual "Corrigir Imagem (IA)":
+  // regenerate brief from content + Google/Serper broad + no Unsplash/placeholder + duplicate avoidance)
+  const imageResolution = await resolveCoverImageForPostStrategy({
+    title: result.metaTitle || params.topic,
+    category: params.category,
+    targetTag: params.targetTag,
+    excerpt: result.metaDescription,
+    contentHtml: result.htmlContent || "",
+    storedImageBrief: result.imageBrief,
+    storedImageSearchTerms: result.imageSearchTerms,
+  });
+  const coverImage = imageResolution.coverImage;
+  const imageBrief = imageResolution.imageBrief;
+  const imageResult = imageResolution.imageResult;
 
   // 6. Final Assembly
   return {
