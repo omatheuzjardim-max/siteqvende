@@ -27,7 +27,7 @@ export default function NotFound({
   return (
     <BaseLayout>
       <Helmet>
-        <title>{statusCode} | Página não encontrada | Site & Lead</title>
+        <title>{`${statusCode} | Página não encontrada | Site & Lead`}</title>
         <meta name="robots" content="noindex, nofollow" />
         <meta name="googlebot" content="noindex, nofollow" />
       </Helmet>
