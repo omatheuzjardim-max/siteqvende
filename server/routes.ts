@@ -1051,7 +1051,7 @@ export async function registerRoutes(
       limit: limitNum,
       offset: offset
     });
-    res.json(posts);
+    res.json(posts.map((p) => withPostQuality(p)));
   });
 
   app.post("/api/admin/blog/posts/quality-preview", requireAdmin, async (req, res) => {

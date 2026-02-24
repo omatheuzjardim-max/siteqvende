@@ -28,6 +28,36 @@ import { useToast } from "@/hooks/use-toast";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 
+type PostQualityLite = {
+  scores?: {
+    final?: number;
+    seo?: number;
+    readability?: number;
+  };
+};
+
+function extractPostQualityScore(post: BlogPost): number | null {
+  let seo: any = (post as any).seoParams;
+  if (typeof seo === "string") {
+    try { seo = JSON.parse(seo); } catch { seo = null; }
+  }
+  const q = (seo && typeof seo === "object" ? (seo.postQuality as PostQualityLite | undefined) : undefined);
+  const score = q?.scores?.final;
+  return Number.isFinite(score) ? Math.max(0, Math.min(100, Number(score))) : null;
+}
+
+function scoreVisual(score: number | null) {
+  if (score == null) {
+    return {
+      badgeClass: "bg-slate-100 text-slate-600 border-slate-200",
+      label: "Sem nota",
+    };
+  }
+  if (score >= 80) return { badgeClass: "bg-green-50 text-green-700 border-green-200", label: "Bom" };
+  if (score >= 60) return { badgeClass: "bg-amber-50 text-amber-700 border-amber-200", label: "Ajustar" };
+  return { badgeClass: "bg-red-50 text-red-700 border-red-200", label: "Crítico" };
+}
+
 export default function BlogList() {
   const [, setLocation] = useLocation();
   const [searchTerm, setSearchTerm] = useState("");
@@ -51,6 +81,14 @@ export default function BlogList() {
     post.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
     post.slug.toLowerCase().includes(searchTerm.toLowerCase())
   ) || [];
+
+  const qualityStats = React.useMemo(() => {
+    const scores = filteredPosts
+      .map((p) => extractPostQualityScore(p))
+      .filter((v): v is number => v !== null);
+    const avg = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
+    return { avg, scoredCount: scores.length, totalCount: filteredPosts.length };
+  }, [filteredPosts]);
 
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => {
@@ -236,14 +274,25 @@ export default function BlogList() {
 
       <Card className="mb-6 border-slate-200 shadow-sm">
         <CardContent className="p-4">
-          <div className="relative max-w-md">
-            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-            <Input
-              placeholder="Buscar posts por título..."
-              className="pl-9 bg-slate-50 border-slate-200"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
+          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+            <div className="relative max-w-md w-full">
+              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+              <Input
+                placeholder="Buscar posts por título..."
+                className="pl-9 bg-slate-50 border-slate-200"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
+            <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <div className="text-xs text-slate-500 leading-tight">
+                <div className="font-medium text-slate-700">Qualidade média do blog</div>
+                <div>{qualityStats.scoredCount}/{qualityStats.totalCount} posts com nota</div>
+              </div>
+              <Badge variant="outline" className={`text-sm font-bold px-3 py-1 ${scoreVisual(qualityStats.avg).badgeClass}`}>
+                {qualityStats.avg ?? "--"}/100
+              </Badge>
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -252,18 +301,19 @@ export default function BlogList() {
         <CardContent className="p-0">
           <Table>
             <TableHeader>
-              <TableRow className="bg-slate-50/50 hover:bg-slate-50/50">
-                <TableHead className="pl-6 font-semibold text-slate-700">Título</TableHead>
-                <TableHead className="font-semibold text-slate-700">Status</TableHead>
-                <TableHead className="font-semibold text-slate-700">Categoria</TableHead>
-                <TableHead className="font-semibold text-slate-700">Data</TableHead>
-                <TableHead className="w-[100px] pr-6 font-semibold text-slate-700">Ações</TableHead>
+                <TableRow className="bg-slate-50/50 hover:bg-slate-50/50">
+                  <TableHead className="pl-6 font-semibold text-slate-700">Título</TableHead>
+                  <TableHead className="font-semibold text-slate-700">Nota</TableHead>
+                  <TableHead className="font-semibold text-slate-700">Status</TableHead>
+                  <TableHead className="font-semibold text-slate-700">Categoria</TableHead>
+                  <TableHead className="font-semibold text-slate-700">Data</TableHead>
+                  <TableHead className="w-[100px] pr-6 font-semibold text-slate-700">Ações</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="text-center py-8 text-slate-500">
+                  <TableCell colSpan={6} className="text-center py-8 text-slate-500">
                     <div className="flex justify-center items-center gap-2">
                       <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600"></div>
                       Carregando...
@@ -272,7 +322,7 @@ export default function BlogList() {
                 </TableRow>
               ) : filteredPosts.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="text-center py-12 text-muted-foreground">
+                  <TableCell colSpan={6} className="text-center py-12 text-muted-foreground">
                     <div className="flex flex-col items-center gap-2">
                       <FileText className="h-8 w-8 text-slate-300" />
                       <p>Nenhum post encontrado.</p>
@@ -281,11 +331,23 @@ export default function BlogList() {
                 </TableRow>
               ) : (
                 filteredPosts.map((post) => (
+                  (() => {
+                    const postScore = extractPostQualityScore(post);
+                    const sv = scoreVisual(postScore);
+                    return (
                   <TableRow key={post.id} className="hover:bg-slate-50/50">
                     <TableCell className="font-medium pl-6">
                       <div className="flex flex-col">
                         <span className="text-slate-900">{post.title}</span>
                         <span className="text-xs text-slate-400">/{post.slug}</span>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-col gap-1">
+                        <Badge variant="outline" className={`w-fit font-bold ${sv.badgeClass}`}>
+                          {postScore ?? "--"}/100
+                        </Badge>
+                        <span className="text-[11px] text-slate-500">{sv.label}</span>
                       </div>
                     </TableCell>
                     <TableCell>
@@ -332,6 +394,8 @@ export default function BlogList() {
                       </div>
                     </TableCell>
                   </TableRow>
+                    );
+                  })()
                 ))
               )}
             </TableBody>
