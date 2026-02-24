@@ -46,6 +46,21 @@ export const BLOG_POST_STATUSES = [
   { id: "scheduled", label: "Agendado" },
 ] as const;
 
+// SEO/editor limits (shared between backend validation and admin UI hints)
+export const SEO_META_LIMITS = {
+  titleMax: 60,
+  descriptionMin: 140,
+  descriptionMax: 165,
+} as const;
+
+export const READING_TIME_WORDS_PER_MINUTE = 200;
+
+export const QUALITY_SCORE_THRESHOLDS = {
+  criticalBelow: 60,
+  goodFrom: 80,
+  excellentFrom: 90,
+} as const;
+
 export const CONTENT_FOCUS_EXAMPLES: Record<string, string[]> = {
   conversao: ["Como criar CTAs que vendem", "Erro no botão WhatsApp"],
   tecnologia: ["Por que seu site Wix não rankeia", "Vantagens do Next.js"],

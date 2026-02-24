@@ -1,5 +1,6 @@
 import * as cheerio from "cheerio";
 import type { BlogPost } from "@shared/schema";
+import { SEO_META_LIMITS } from "@shared/constants";
 import { validateSeo } from "./seoGate";
 import { assessCoverImageRelevance } from "./generator";
 
@@ -411,10 +412,10 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
     pushCheck(checks, {
       id: "meta-title-length",
       label: "Tamanho do Meta Title",
-      ok: len >= 30 && len <= 60,
-      warn: len > 0 && ((len >= 20 && len < 30) || (len > 60 && len <= 70)),
+      ok: len >= 30 && len <= SEO_META_LIMITS.titleMax,
+      warn: len > 0 && ((len >= 20 && len < 30) || (len > SEO_META_LIMITS.titleMax && len <= 70)),
       fail: len === 0 || len < 20 || len > 70,
-      message: `Meta Title com ${len} caracteres (ideal: 30-60).`,
+      message: `Meta Title com ${len} caracteres (ideal: 30-${SEO_META_LIMITS.titleMax}).`,
       pointsIfPass: 3,
       pointsIfWarn: 1,
       maxPoints: 3,
@@ -576,10 +577,10 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
     pushCheck(checks, {
       id: "meta-desc-length",
       label: "Tamanho da Meta Description",
-      ok: len >= 140 && len <= 165,
-      warn: len > 0 && ((len >= 120 && len < 140) || (len > 165 && len <= 180)),
+      ok: len >= SEO_META_LIMITS.descriptionMin && len <= SEO_META_LIMITS.descriptionMax,
+      warn: len > 0 && ((len >= 120 && len < SEO_META_LIMITS.descriptionMin) || (len > SEO_META_LIMITS.descriptionMax && len <= 180)),
       fail: len === 0 || len < 120 || len > 180,
-      message: `Meta Description com ${len} caracteres (ideal: 140-165).`,
+      message: `Meta Description com ${len} caracteres (ideal: ${SEO_META_LIMITS.descriptionMin}-${SEO_META_LIMITS.descriptionMax}).`,
       pointsIfPass: 3,
       pointsIfWarn: 2,
       maxPoints: 3,

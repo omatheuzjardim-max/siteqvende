@@ -15,7 +15,13 @@ import { BlogPostPreview } from "@/components/blog/BlogPostPreview";
 import { Loader2, Save, ArrowLeft, CheckCircle, AlertTriangle, Globe, Image as ImageIcon, Link2, RefreshCcw, Wand2 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { BLOG_CATEGORIES, BLOG_POST_STATUSES } from "@shared/constants";
+import {
+  BLOG_CATEGORIES,
+  BLOG_POST_STATUSES,
+  QUALITY_SCORE_THRESHOLDS,
+  READING_TIME_WORDS_PER_MINUTE,
+  SEO_META_LIMITS,
+} from "@shared/constants";
 
 type QualityCheck = {
   id: string;
@@ -49,14 +55,14 @@ type PostQuality = {
 };
 
 function getScoreVisual(score: number) {
-  if (score >= 80) {
+  if (score >= QUALITY_SCORE_THRESHOLDS.goodFrom) {
     return {
       badgeClass: "bg-green-600 text-white border-green-700",
       panelClass: "border-green-200 bg-green-50 text-green-800",
-      label: score >= 90 ? "Excelente" : "Bom",
+      label: score >= QUALITY_SCORE_THRESHOLDS.excellentFrom ? "Excelente" : "Bom",
     };
   }
-  if (score >= 60) {
+  if (score >= QUALITY_SCORE_THRESHOLDS.criticalBelow) {
     return {
       badgeClass: "bg-yellow-500 text-white border-yellow-600",
       panelClass: "border-yellow-200 bg-yellow-50 text-yellow-800",
@@ -161,11 +167,33 @@ export default function BlogEdit() {
     return null;
   };
 
+  const parseSeoParamsForForm = (seoParams: any): Record<string, any> => {
+    let seo = seoParams;
+    if (typeof seo === "string") {
+      try { seo = JSON.parse(seo); } catch { seo = {}; }
+    }
+    if (!seo || typeof seo !== "object") return {};
+    return seo as Record<string, any>;
+  };
+
+  const updateSeoParam = (key: string, value: string) => {
+    setFormData((prev) => {
+      const nextSeo = { ...parseSeoParamsForForm(prev.seoParams) };
+      const trimmed = String(value ?? "").trim();
+      if (!trimmed) {
+        delete nextSeo[key];
+      } else {
+        nextSeo[key] = trimmed;
+      }
+      return { ...prev, seoParams: nextSeo };
+    });
+  };
+
 
   const fieldActionMap: Record<string, string> = {
     title: "Ajuste o H1 para refletir claramente o tema principal e incluir o termo foco.",
     metaTitle: "Ajuste tamanho e inclua o termo foco mais cedo no título.",
-    metaDescription: "Ajuste tamanho (140-165) e inclua termo foco com uma chamada de ação clara.",
+    metaDescription: `Ajuste tamanho (${SEO_META_LIMITS.descriptionMin}-${SEO_META_LIMITS.descriptionMax}) e inclua termo foco com uma chamada de ação clara.`,
     slug: "Use slug curto, limpo, com hífens e alinhado ao tema principal.",
     canonicalPath: "Defina o canonical no formato /blog/seu-slug e mantenha coerência com o slug.",
     excerpt: "Crie um resumo específico (120-220 chars), sem copiar a meta description.",
@@ -206,17 +234,23 @@ export default function BlogEdit() {
   })();
 
   const currentQuality = livePostQuality || persistedPostQuality;
+  const seoParamsForForm = useMemo(() => parseSeoParamsForForm(formData.seoParams), [formData.seoParams]);
+  const seoDebugJson = useMemo(() => {
+    const seo = { ...seoParamsForForm };
+    delete (seo as any).postQuality;
+    try {
+      return JSON.stringify(seo, null, 2);
+    } catch {
+      return "{}";
+    }
+  }, [seoParamsForForm]);
   const previewPayload = useMemo(() => {
     const internalLinks = internalLinksInput
       .split(",")
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
     const seoParams = (() => {
-      let seo: any = formData.seoParams;
-      if (typeof seo === "string") {
-        try { seo = JSON.parse(seo); } catch { seo = {}; }
-      }
-      if (!seo || typeof seo !== "object") return {};
+      let seo: any = parseSeoParamsForForm(formData.seoParams);
       const { postQuality: _pq, ...rest } = seo;
       if (!rest.focusKeyphraseOverride && persistedPostQuality?.focusKeyphrase) {
         rest.focusKeyphraseOverride = persistedPostQuality.focusKeyphrase;
@@ -840,10 +874,10 @@ export default function BlogEdit() {
                         <Input 
                           value={formData.metaTitle ?? ""} 
                           onChange={(e) => handleChange("metaTitle", e.target.value)}
-                          maxLength={60}
+                          maxLength={SEO_META_LIMITS.titleMax}
                         />
-                        <Badge variant={(formData.metaTitle ?? "").length > 60 ? "destructive" : "secondary"}>
-                          {(formData.metaTitle ?? "").length}/60
+                        <Badge variant={(formData.metaTitle ?? "").length > SEO_META_LIMITS.titleMax ? "destructive" : "secondary"}>
+                          {(formData.metaTitle ?? "").length}/{SEO_META_LIMITS.titleMax}
                         </Badge>
                       </div>
                       <FieldQualityHint field={currentQuality?.fieldScores?.metaTitle} actionMap={fieldActionMap} />
@@ -858,15 +892,47 @@ export default function BlogEdit() {
                       />
                       <div className="flex justify-end">
                          <Badge variant={
-                           (((formData.metaDescription ?? "").length < 140) || ((formData.metaDescription ?? "").length > 165)) 
+                           (((formData.metaDescription ?? "").length < SEO_META_LIMITS.descriptionMin) || ((formData.metaDescription ?? "").length > SEO_META_LIMITS.descriptionMax)) 
                            ? "outline" 
                            : "default"
                          }>
-                          {(formData.metaDescription ?? "").length} chars (ideal: 140-165)
+                          {(formData.metaDescription ?? "").length} chars (ideal: {SEO_META_LIMITS.descriptionMin}-{SEO_META_LIMITS.descriptionMax})
                         </Badge>
                       </div>
                       <FieldQualityHint field={currentQuality?.fieldScores?.metaDescription} actionMap={fieldActionMap} />
                     </div>
+
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      <div className="space-y-2">
+                        <Label>Tag alvo (SEO / IA)</Label>
+                        <Input
+                          value={String(seoParamsForForm.targetTag ?? "")}
+                          onChange={(e) => updateSeoParam("targetTag", e.target.value)}
+                          placeholder="Ex: Google Tag Manager, CRO, SEO Local"
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          Usado como foco temático para score, links internos e geração/correção de imagem.
+                        </p>
+                      </div>
+                      <div className="space-y-2">
+                        <Label>Termo foco (override)</Label>
+                        <Input
+                          value={String(seoParamsForForm.focusKeyphraseOverride ?? "")}
+                          onChange={(e) => updateSeoParam("focusKeyphraseOverride", e.target.value)}
+                          placeholder="Opcional: força o termo foco da régua"
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          Se vazio, o backend deriva automaticamente via targetTag / título / categoria.
+                        </p>
+                      </div>
+                    </div>
+
+                    {currentQuality && (
+                      <div className="rounded border bg-slate-50 p-2 text-xs text-slate-700">
+                        <div><strong>Termo foco ativo:</strong> {currentQuality.focusKeyphrase}</div>
+                        <div><strong>Origem:</strong> {currentQuality.focusKeyphraseSource}</div>
+                      </div>
+                    )}
                   </CardContent>
                 </Card>
               </div>
@@ -1008,7 +1074,7 @@ export default function BlogEdit() {
                           size="icon"
                           onClick={() => {
                             const text = String(formData.content || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-                            const minutes = Math.max(1, Math.ceil((text ? text.split(" ").filter(Boolean).length : 0) / 200));
+                            const minutes = Math.max(1, Math.ceil((text ? text.split(" ").filter(Boolean).length : 0) / READING_TIME_WORDS_PER_MINUTE));
                             handleChange("readingTime", `${minutes} min`);
                           }}
                           title="Recalcular"
@@ -1036,6 +1102,20 @@ export default function BlogEdit() {
                       <div><strong>relatedPosts:</strong> {Array.isArray(formData.relatedPosts as any) ? `${(formData.relatedPosts as any[]).length} itens` : "-"}</div>
                       <div><strong>sourceRefs:</strong> {Array.isArray(formData.sourceRefs as any) ? `${(formData.sourceRefs as any[]).length} fontes` : "-"}</div>
                     </div>
+
+                    <details className="rounded-md border bg-slate-50">
+                      <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium text-slate-700">
+                        Debug técnico (seoParams / auditoria)
+                      </summary>
+                      <div className="border-t px-3 py-2 space-y-2">
+                        <div className="text-xs text-slate-600">
+                          Útil para auditar `targetTag`, `imageBrief`, `imageResult`, validações e metadados da IA.
+                        </div>
+                        <pre className="max-h-64 overflow-auto rounded bg-slate-900 p-3 text-[11px] leading-4 text-slate-100">
+{seoDebugJson}
+                        </pre>
+                      </div>
+                    </details>
                   </CardContent>
                 </Card>
               </div>

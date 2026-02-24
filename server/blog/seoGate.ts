@@ -1,4 +1,5 @@
 import { BlogPost } from "@shared/schema";
+import { SEO_META_LIMITS } from "@shared/constants";
 import * as cheerio from "cheerio";
 
 export interface SeoValidationResult {
@@ -9,9 +10,9 @@ export interface SeoValidationResult {
 
 export const SEO_CONFIG = {
   minH2: 4,
-  metaTitleMax: 60,
-  metaDescMin: 140,
-  metaDescMax: 165,
+  metaTitleMax: SEO_META_LIMITS.titleMax,
+  metaDescMin: SEO_META_LIMITS.descriptionMin,
+  metaDescMax: SEO_META_LIMITS.descriptionMax,
   minInternalLinks: 3,
   requireCTA: true
 };

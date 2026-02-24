@@ -2,7 +2,7 @@ import { fetchWithSecurity } from "../lib/fetcher";
 import * as cheerio from "cheerio";
 import OpenAI from "openai";
 import { storage } from "../storage";
-import { BLOG_CATEGORIES, CONTENT_FOCUS_EXAMPLES, DEFAULT_AI_MODEL, DEFAULT_OPENROUTER_MODEL } from "@shared/constants";
+import { BLOG_CATEGORIES, CONTENT_FOCUS_EXAMPLES, DEFAULT_AI_MODEL, DEFAULT_OPENROUTER_MODEL, READING_TIME_WORDS_PER_MINUTE } from "@shared/constants";
 import { validateSeo } from "./seoGate";
 import { searchUnsplashImage } from '../lib/unsplash';
 import { searchSerperImage } from '../lib/serper';
@@ -244,7 +244,7 @@ export function sanitizeRelatedSlugs(candidate: any, existingSlugs: string[] = [
 export function estimateReadingTimeFromHtml(html: string): string {
   const text = cheerio.load(html || "")("body").text().replace(/\s+/g, " ").trim();
   const words = text ? text.split(" ").filter(Boolean).length : 0;
-  const minutes = Math.max(1, Math.ceil(words / 200));
+  const minutes = Math.max(1, Math.ceil(words / READING_TIME_WORDS_PER_MINUTE));
   return `${minutes} min`;
 }
 
