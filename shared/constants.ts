@@ -90,6 +90,7 @@ export const RATE_LIMIT_MAX = 30;
 
 export const AUTOMATION_DEFAULTS = {
   enabled: false,
+  // Legacy fields retained for backward compatibility/migration (not used by the new scheduler UI)
   postsPerDay: 2,
   categoriesMode: 'ALL',
   selectedCategories: [],
@@ -99,6 +100,8 @@ export const AUTOMATION_DEFAULTS = {
   activeWindowStart: 8,
   activeWindowEnd: 20,
   minGapMinutes: 60,
+  // Canonical cadence for the new campaign flow (fixed interval)
+  intervalMinutes: 60,
   timezone: DEFAULT_TIMEZONE
 } as const;
 

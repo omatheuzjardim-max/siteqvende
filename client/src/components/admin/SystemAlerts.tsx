@@ -71,7 +71,7 @@ export function SystemAlerts() {
             <span>
               A automação de blog está inativa. Nenhum post está sendo criado automaticamente.
             </span>
-            <Link href="/admin/blog/generator">
+            <Link href="/admin/blog/automation/logs">
               <Button variant="outline" size="sm" className="ml-4 border-amber-200 hover:bg-amber-100 text-amber-700">
                 <Bot className="mr-2 h-3 w-3" />
                 Ativar Automação

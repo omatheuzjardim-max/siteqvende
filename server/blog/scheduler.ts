@@ -9,6 +9,7 @@ import { getDiagnosticFrequencyWeights, selectWeightedCategory, selectWeightedTa
 // Types for our Automation Settings & State
 interface AutomationSettings {
   enabled: boolean;
+  intervalMinutes?: number;
   postsPerDay: number;
   categoriesMode: "ALL" | "SELECTED";
   selectedCategories: string[]; // IDs or Labels
@@ -32,6 +33,7 @@ interface AutomationState {
 
 export const SCHEDULER_DEFAULTS: AutomationSettings = {
   enabled: AUTOMATION_DEFAULTS.enabled,
+  intervalMinutes: (AUTOMATION_DEFAULTS as any).intervalMinutes || 60,
   postsPerDay: AUTOMATION_DEFAULTS.postsPerDay,
   categoriesMode: AUTOMATION_DEFAULTS.categoriesMode as "ALL" | "SELECTED",
   selectedCategories: [...AUTOMATION_DEFAULTS.selectedCategories],
@@ -47,6 +49,27 @@ export const SCHEDULER_DEFAULTS: AutomationSettings = {
 };
 
 const DEFAULT_SETTINGS = SCHEDULER_DEFAULTS;
+
+function normalizeAutomationSettings(raw: any): AutomationSettings {
+  const merged: AutomationSettings = raw ? { ...DEFAULT_SETTINGS, ...raw } : { ...DEFAULT_SETTINGS };
+
+  // Canonical scheduler mode: fixed interval only.
+  const candidateMinutes =
+    Number(merged.intervalMinutes) ||
+    (Number(merged.intervalMinSeconds) > 0 && Number(merged.intervalMaxSeconds) > 0
+      ? Math.round((Number(merged.intervalMinSeconds) + Number(merged.intervalMaxSeconds)) / 120)
+      : 0) ||
+    (Number(merged.postsPerDay) > 0 ? Math.max(1, Math.round(24 * 60 / Number(merged.postsPerDay))) : 0) ||
+    60;
+
+  const intervalMinutes = Math.max(1, Math.min(24 * 60, Math.round(candidateMinutes)));
+  merged.intervalMinutes = intervalMinutes;
+  merged.postingMode = "INTERVAL";
+  merged.intervalMinSeconds = intervalMinutes * 60;
+  merged.intervalMaxSeconds = intervalMinutes * 60;
+
+  return merged;
+}
 
 const DEFAULT_STATE: AutomationState = {
   categoryIndex: 0,
@@ -86,8 +109,8 @@ export function rescheduleSchedulerTimer() {
 async function safetyCheckInterval() {
   try {
     const settingsRaw = await storage.getSystemSetting("blog_automation");
-    const settings: AutomationSettings = settingsRaw ? { ...DEFAULT_SETTINGS, ...settingsRaw } : DEFAULT_SETTINGS;
-    if (!settings.enabled || settings.postingMode !== "INTERVAL") return;
+    const settings: AutomationSettings = normalizeAutomationSettings(settingsRaw);
+    if (!settings.enabled) return;
     const nextStr = runtimeState.lastScheduledAt;
     if (!nextStr) return;
     const target = new Date(nextStr).getTime();
@@ -137,15 +160,15 @@ export async function initScheduler() {
 export async function recalculateNextScheduled() {
   try {
     const settingsRaw = await storage.getSystemSetting("blog_automation");
-    const settings: AutomationSettings = settingsRaw ? { ...DEFAULT_SETTINGS, ...settingsRaw } : DEFAULT_SETTINGS;
+    const settings: AutomationSettings = normalizeAutomationSettings(settingsRaw);
     const minSec = Math.max(60, settings.intervalMinSeconds || 60);
-    const maxSec = Math.max(minSec, settings.intervalMaxSeconds || 24 * 60 * 60);
+    const maxSec = Math.max(minSec, settings.intervalMaxSeconds || minSec);
     const recentPosts = await storage.getRecentBlogPosts(50);
     const lastAuto = recentPosts.find(p => p.author === AI_AUTHOR_NAME && p.publishedAt);
     const now = Date.now();
     const baseDate = lastAuto?.publishedAt ? new Date(lastAuto.publishedAt) : new Date(now);
     const baseTime = Math.max(baseDate.getTime(), now);
-    const delaySec = Math.floor(Math.random() * (maxSec - minSec + 1)) + minSec;
+    const delaySec = minSec;
     const next = new Date(baseTime + delaySec * 1000);
     runtimeState.lastScheduledAt = next.toISOString();
     await storage.setSystemSetting("blog_automation_state", runtimeState);
@@ -211,7 +234,7 @@ export async function runAutomationLogic(isStartup = false, manualOverride = fal
   try {
     // 1. Load Settings & State
     const settingsRaw = await storage.getSystemSetting("blog_automation");
-    settings = settingsRaw ? { ...DEFAULT_SETTINGS, ...settingsRaw } : DEFAULT_SETTINGS;
+    settings = normalizeAutomationSettings(settingsRaw);
 
     if (!manualOverride && !settings.enabled) {
       if (isStartup) console.log("Blog automation is disabled.");
@@ -220,7 +243,7 @@ export async function runAutomationLogic(isStartup = false, manualOverride = fal
       return result; // Return result for manual trigger feedback
     }
 
-    // 2. Active Window Logic (Business Hours)
+    // 2. Time context (kept for logs/date calculations)
     // Fix timezone to America/Sao_Paulo
     const spFormatter = new Intl.DateTimeFormat('pt-BR', {
       timeZone: DEFAULT_TIMEZONE,
@@ -252,41 +275,18 @@ export async function runAutomationLogic(isStartup = false, manualOverride = fal
     const spMonth = parts.find(p => p.type === 'month')?.value;
     const spYear = parts.find(p => p.type === 'year')?.value;
     
-    const { activeWindowStart = 8, activeWindowEnd = 20 } = settings;
+    result.decisionSnapshot.intervalMinutes = settings.intervalMinutes;
 
-    // 3. Posting Mode
-    let postsPerDay = Math.max(1, Math.min(settings.postsPerDay, 12));
-    let slotDuration = 0;
-    let currentSlotIndex = 0;
-    if (settings.postingMode === "SLOTS") {
-      // Calculate Slots within Active Window
-      const activeDurationMinutes = (activeWindowEnd - activeWindowStart) * 60;
-      postsPerDay = Math.max(1, Math.min(settings.postsPerDay, 12));
-      slotDuration = Math.floor(activeDurationMinutes / postsPerDay);
-      const currentMinutesInWindow = (spHour - activeWindowStart) * 60 + spMinute;
-      currentSlotIndex = Math.floor(currentMinutesInWindow / slotDuration);
-
-      result.decisionSnapshot.slotInfo = {
-        spHour,
-        spMinute,
-        activeWindowStart,
-        activeWindowEnd,
-        postsPerDay,
-        slotDuration,
-        currentSlotIndex
-      };
-    } else {
-      // INTERVAL mode: compute next scheduled time based on last automation post and random interval [min,max]
+    // 3. Fixed interval scheduling (canonical mode)
+    {
       const minSec = Math.max(60, settings.intervalMinSeconds || 60);
-      const maxSec = Math.max(minSec, settings.intervalMaxSeconds || 24 * 60 * 60);
       const recentPosts = await storage.getRecentBlogPosts(50);
       const lastAuto = recentPosts.find(p => p.author === AI_AUTHOR_NAME && p.publishedAt);
       let nextScheduled = runtimeState.lastScheduledAt ? new Date(runtimeState.lastScheduledAt) : null;
 
       if (!nextScheduled) {
         const base = lastAuto?.publishedAt ? new Date(lastAuto.publishedAt) : startedAt;
-        const delaySec = Math.floor(Math.random() * (maxSec - minSec + 1)) + minSec;
-        nextScheduled = new Date(base.getTime() + delaySec * 1000);
+        nextScheduled = new Date(base.getTime() + minSec * 1000);
         runtimeState.lastScheduledAt = nextScheduled.toISOString();
         try { await storage.setSystemSetting("blog_automation_state", runtimeState); } catch {}
       }
@@ -302,84 +302,34 @@ export async function runAutomationLogic(isStartup = false, manualOverride = fal
           }
           rescheduleSchedulerTimer();
           result.status = "SKIP";
-          result.reason = `Interval mode: Next scheduled at ${nextScheduled.toISOString()}`;
+          result.reason = `Fixed interval mode: Next scheduled at ${nextScheduled.toISOString()}`;
           return result;
         }
       }
       intervalDue = true;
     }
 
-    // 4. Guards (applies only in SLOTS mode)
+    // 4. Guards (legacy SLOTS guards disabled; fixed interval mode is authoritative)
     {
       const recentPosts = await storage.getRecentBlogPosts(50);
-
-      if (settings.postingMode === "SLOTS") {
-        // Daily guard: count all automation posts for today
-        const todaysAutomationPosts = recentPosts.filter(p => {
-          const pDate = p.publishedAt ? new Date(p.publishedAt) : (p.updatedAt ? new Date(p.updatedAt) : null);
-          if (!pDate) return false;
-          const role = (p as any).authorRole;
-          const isAutomation = (role && String(role).toLowerCase() === 'automation') || p.author === AI_AUTHOR_NAME;
-          if (!isAutomation) return false;
-
-          const pParts = spFormatter.formatToParts(pDate);
-          const pDay = pParts.find(pt => pt.type === 'day')?.value;
-          const pMonth = pParts.find(pt => pt.type === 'month')?.value;
-          const pYear = pParts.find(pt => pt.type === 'year')?.value;
-
-          return pDay === spDay && pMonth === spMonth && pYear === spYear;
-        });
-
-        if (todaysAutomationPosts.length >= postsPerDay) {
-          console.log(`[Scheduler] Daily automation limit reached (${todaysAutomationPosts.length}/${postsPerDay}). Skipping run.`);
-          result.status = "SKIP";
-          result.reason = `Daily automation limit reached (${todaysAutomationPosts.length}/${postsPerDay})`;
-          return result;
-        }
-      }
-
-      if (settings.postingMode === "SLOTS") {
-      }
-
-      if (settings.postingMode === "SLOTS") {
-        // Slot-level guard: ensure we do not post more than once in the same slot
-        const postInSlot = recentPosts.find(p => {
-          const pDate = p.publishedAt ? new Date(p.publishedAt) : (p.updatedAt ? new Date(p.updatedAt) : null);
-          if (!pDate) return false;
-          const role = (p as any).authorRole;
-          const isAutomation = (role && String(role).toLowerCase() === 'automation') || p.author === AI_AUTHOR_NAME;
-          if (!isAutomation) return false;
-
-          const pParts = spFormatter.formatToParts(pDate);
-          const pHour = parseInt(pParts.find(pt => pt.type === 'hour')?.value || '0');
-          const pMinute = parseInt(pParts.find(pt => pt.type === 'minute')?.value || '0');
-          
-          // Check if same day (using Sao Paulo time)
-          const pDay = pParts.find(pt => pt.type === 'day')?.value;
-          const pMonth = pParts.find(pt => pt.type === 'month')?.value;
-          const pYear = pParts.find(pt => pt.type === 'year')?.value;
-
-          if (pDay !== spDay || pMonth !== spMonth || pYear !== spYear) return false; 
-          
-          // Check if inside active window
-          if (pHour < activeWindowStart || pHour >= activeWindowEnd) return false;
-
-          const pMinutesInWindow = (pHour - activeWindowStart) * 60 + pMinute;
-          const pSlotIndex = Math.floor(pMinutesInWindow / slotDuration);
-          
-          return pSlotIndex === currentSlotIndex;
-        });
-
-        if (postInSlot) {
-          console.log(`[Scheduler] Slot ${currentSlotIndex} already filled by post: ${postInSlot.title}`);
-          result.status = "SKIP";
-          result.reason = `Slot ${currentSlotIndex} already filled by post ${postInSlot.slug}`;
-          return result;
-        }
+      // Prevent duplicate automation posts within the same fixed interval window.
+      const intervalMs = Math.max(60, (settings.intervalMinutes || 60) * 60) * 1000;
+      const recentAutomationPost = recentPosts.find((p) => {
+        const pDate = p.publishedAt ? new Date(p.publishedAt) : (p.updatedAt ? new Date(p.updatedAt) : null);
+        if (!pDate) return false;
+        const role = (p as any).authorRole;
+        const isAutomation = (role && String(role).toLowerCase() === "automation") || p.author === AI_AUTHOR_NAME;
+        if (!isAutomation) return false;
+        return startedAt.getTime() - pDate.getTime() < intervalMs;
+      });
+      if (!manualOverride && recentAutomationPost) {
+        result.status = "SKIP";
+        result.reason = `Fixed interval guard: última automação há menos de ${settings.intervalMinutes} min`;
+        return result;
       }
     }
 
-    console.log(`[Scheduler] ${manualOverride ? 'Manual Override' : (settings.postingMode === "SLOTS" ? `Slot ${currentSlotIndex} is open` : 'Interval reached')}. Starting execution...`);
+    console.log(`[Scheduler] ${manualOverride ? 'Manual Override' : `Fixed interval (${settings.intervalMinutes} min) reached`}. Starting execution...`);
     const executionResult = await executeSchedule(settings, runId);
     
     // Merge results
@@ -423,7 +373,7 @@ export async function runAutomationLogic(isStartup = false, manualOverride = fal
     } catch (logErr) {
       console.error("[Scheduler] Failed to save/update automation log:", logErr);
     }
-    if (settings.enabled && settings.postingMode === "INTERVAL" && intervalDue) {
+    if (settings.enabled && intervalDue) {
       try {
         await recalculateNextScheduled();
       } catch (rescheduleErr) {
@@ -845,16 +795,10 @@ async function executeSchedule(settings: AutomationSettings, runId?: number): Pr
 
       // 4. Update State
       currentState.lastRunAt = new Date().toISOString();
-      if ((settings.postingMode || "INTERVAL") === "INTERVAL") {
-        const minSec = Math.max(60, settings.intervalMinSeconds || 60);
-        const maxSec = Math.max(minSec, settings.intervalMaxSeconds || 24 * 60 * 60);
-        const base = savedPost.publishedAt ? new Date(savedPost.publishedAt) : new Date();
-        const delaySec = Math.floor(Math.random() * (maxSec - minSec + 1)) + minSec;
-        const next = new Date(base.getTime() + delaySec * 1000);
-        currentState.lastScheduledAt = next.toISOString();
-      } else {
-        currentState.lastScheduledAt = new Date().toISOString();
-      }
+      const minSec = Math.max(60, settings.intervalMinSeconds || 60);
+      const base = savedPost.publishedAt ? new Date(savedPost.publishedAt) : new Date();
+      const next = new Date(base.getTime() + minSec * 1000);
+      currentState.lastScheduledAt = next.toISOString();
 
       await storage.setSystemSetting("blog_automation_state", currentState);
       rescheduleSchedulerTimer();

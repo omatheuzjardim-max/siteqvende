@@ -34,6 +34,7 @@ import {
   AlertTriangle,
   Bot,
   Clock,
+  Database,
   Edit,
   FileText,
   Loader2,
@@ -163,6 +164,8 @@ export default function BlogList() {
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedReviewPost, setSelectedReviewPost] = useState<BlogPost | null>(null);
   const [postToDelete, setPostToDelete] = useState<BlogPost | null>(null);
+  const [bulkDeleteDialogOpen, setBulkDeleteDialogOpen] = useState(false);
+  const [selectedPostIds, setSelectedPostIds] = useState<number[]>([]);
   const [automationConfig, setAutomationConfig] = useState<AutomationSettings>({});
   const [automationDirty, setAutomationDirty] = useState(false);
   const [newSource, setNewSource] = useState("");
@@ -276,6 +279,11 @@ export default function BlogList() {
     post.slug.toLowerCase().includes(searchTerm.toLowerCase())
   ) || [];
 
+  React.useEffect(() => {
+    const visibleIds = new Set(filteredPosts.map((p) => p.id));
+    setSelectedPostIds((prev) => prev.filter((id) => visibleIds.has(id)));
+  }, [filteredPosts]);
+
   const qualityStats = React.useMemo(() => {
     const scores = filteredPosts
       .map((p) => extractPostQualityScore(p))
@@ -283,6 +291,62 @@ export default function BlogList() {
     const avg = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
     return { avg, scoredCount: scores.length, totalCount: filteredPosts.length };
   }, [filteredPosts]);
+
+  const schedulerTiming = React.useMemo(() => {
+    const intervalMinutes = Math.max(1, Number(effectiveAutomation.intervalMinutes || 60));
+    const runs = Array.isArray(automationRuns) ? automationRuns : [];
+    const latestRunDate = runs
+      .map((run) => {
+        const raw = run.finishedAt || run.startedAt;
+        const dt = raw ? new Date(raw) : null;
+        return dt && !Number.isNaN(dt.getTime()) ? dt : null;
+      })
+      .filter((d): d is Date => !!d)
+      .sort((a, b) => b.getTime() - a.getTime())[0] || null;
+
+    const nextRunDate = latestRunDate ? new Date(latestRunDate.getTime() + intervalMinutes * 60_000) : null;
+    const tz = effectiveAutomation.timezone || "America/Sao_Paulo";
+
+    const formatHour = (value: Date | null) => {
+      if (!value) return "—";
+      try {
+        return value.toLocaleTimeString("pt-BR", {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+          timeZone: tz,
+        });
+      } catch {
+        return value.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", hour12: false });
+      }
+    };
+
+    const formatDateTime = (value: Date | null) => {
+      if (!value) return "";
+      try {
+        return value.toLocaleString("pt-BR", {
+          day: "2-digit",
+          month: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+          timeZone: tz,
+        });
+      } catch {
+        return value.toLocaleString("pt-BR");
+      }
+    };
+
+    return {
+      intervalMinutes,
+      latestRunDate,
+      nextRunDate,
+      latestRunHour: formatHour(latestRunDate),
+      nextRunHour: formatHour(nextRunDate),
+      latestRunFull: formatDateTime(latestRunDate),
+      nextRunFull: formatDateTime(nextRunDate),
+    };
+  }, [automationRuns, effectiveAutomation.intervalMinutes, effectiveAutomation.timezone]);
 
   const getCategoryTags = React.useCallback((catId: string, defaultTags: readonly string[]) => {
     const dyn = dynamicTags.filter((d) => d.categoryId === catId).map((d) => d.tag);
@@ -435,6 +499,32 @@ export default function BlogList() {
     },
   });
 
+  const bulkDeleteMutation = useMutation({
+    mutationFn: async (ids: number[]) => {
+      const res = await apiRequest("POST", "/api/admin/blog/posts/bulk-delete", { ids });
+      return res.json();
+    },
+    onSuccess: (data: any) => {
+      const deletedIds = Array.isArray(data?.deletedIds) ? data.deletedIds.map((v: any) => Number(v)) : [];
+      const deletedSet = new Set(deletedIds);
+      queryClient.setQueryData<BlogPost[]>(
+        ["/api/admin/blog/posts", { query: searchTerm }],
+        (oldData) => oldData ? oldData.filter((post) => !deletedSet.has(post.id)) : []
+      );
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/blog/posts"] });
+      setSelectedPostIds([]);
+      setBulkDeleteDialogOpen(false);
+      toast({
+        title: "Exclusão em massa concluída",
+        description: `${deletedIds.length} post(s) excluído(s).${data?.failed?.length ? ` Falhas: ${data.failed.length}.` : ""}`,
+        variant: data?.failed?.length ? "destructive" : "default",
+      });
+    },
+    onError: (error: any) => {
+      toast({ title: "Erro ao excluir em massa", description: error?.message || "Falha ao excluir posts selecionados.", variant: "destructive" });
+    },
+  });
+
   const fixPostMutation = useMutation({
     mutationFn: async (id: number) => {
       const res = await apiRequest("POST", `/api/admin/blog/posts/${id}/fix`);
@@ -495,8 +585,47 @@ export default function BlogList() {
     ["8. Próximo agendamento", "Atualiza blog_automation_state, recalcula o próximo disparo e chama rescheduleSchedulerTimer()."],
   ] as const;
 
+  const selectedVisibleCount = filteredPosts.filter((p) => selectedPostIds.includes(p.id)).length;
+  const allVisibleSelected = filteredPosts.length > 0 && selectedVisibleCount === filteredPosts.length;
+  const someVisibleSelected = selectedVisibleCount > 0 && !allVisibleSelected;
+
+  const toggleSelectAllVisible = (checked: boolean) => {
+    if (checked) {
+      setSelectedPostIds(Array.from(new Set(filteredPosts.map((p) => p.id))));
+    } else {
+      setSelectedPostIds([]);
+    }
+  };
+
+  const toggleSelectPost = (id: number, checked: boolean) => {
+    setSelectedPostIds((prev) =>
+      checked ? Array.from(new Set([...prev, id])) : prev.filter((v) => v !== id)
+    );
+  };
+
   return (
     <AdminLayout>
+      <Dialog open={bulkDeleteDialogOpen} onOpenChange={setBulkDeleteDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Excluir posts selecionados</DialogTitle>
+            <DialogDescription>
+              Tem certeza que deseja excluir {selectedPostIds.length} post(s)? Esta ação remove os posts de verdade e cria tombstone 410 para os slugs.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2 mt-4">
+            <Button variant="outline" onClick={() => setBulkDeleteDialogOpen(false)}>Cancelar</Button>
+            <Button
+              variant="destructive"
+              onClick={() => bulkDeleteMutation.mutate(selectedPostIds)}
+              disabled={bulkDeleteMutation.isPending || selectedPostIds.length === 0}
+            >
+              {bulkDeleteMutation.isPending ? "Excluindo..." : `Excluir ${selectedPostIds.length} post(s)`}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={!!postToDelete} onOpenChange={(open) => !open && setPostToDelete(null)}>
         <DialogContent>
           <DialogHeader>
@@ -636,9 +765,21 @@ export default function BlogList() {
                   <Clock className="w-4 h-4" />
                   Estado do Scheduler
                 </div>
-                <div className="text-xs text-slate-500 break-all">Próximo run: <span className="font-medium text-slate-700">{effectiveAutomation.schedulerState?.nextScheduledAt || "—"}</span></div>
-                <div className="text-xs text-slate-500 break-all">Último run: <span className="font-medium text-slate-700">{effectiveAutomation.schedulerState?.lastRunAt || "—"}</span></div>
-                <div className="text-xs text-slate-500 break-all">Último agendado: <span className="font-medium text-slate-700">{effectiveAutomation.schedulerState?.lastScheduledAt || "—"}</span></div>
+                <div className="text-xs text-slate-500">
+                  Último run:{" "}
+                  <span className="font-medium text-slate-700" title={schedulerTiming.latestRunFull || undefined}>
+                    {schedulerTiming.latestRunHour}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500">
+                  Próximo run (estimado):{" "}
+                  <span className="font-medium text-slate-700" title={schedulerTiming.nextRunFull || undefined}>
+                    {schedulerTiming.nextRunHour}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-500">
+                  Cálculo: último run + {schedulerTiming.intervalMinutes} min
+                </div>
                 <div className="flex gap-2">
                   <Button size="sm" className="flex-1" onClick={() => runAutomationMutation.mutate()} disabled={runAutomationMutation.isPending}>
                     {runAutomationMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Play className="w-4 h-4 mr-2" />}
@@ -1062,6 +1203,33 @@ export default function BlogList() {
                   </Badge>
                 </div>
               </div>
+              <div className="mt-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                <div className="text-sm text-slate-600">
+                  Selecionados: <span className="font-semibold text-slate-900">{selectedPostIds.length}</span>
+                  {filteredPosts.length > 0 && (
+                    <span className="text-slate-500"> · visíveis: {selectedVisibleCount}/{filteredPosts.length}</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => toggleSelectAllVisible(!allVisibleSelected)}
+                    disabled={filteredPosts.length === 0}
+                  >
+                    {allVisibleSelected ? "Desmarcar visíveis" : "Selecionar visíveis"}
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => setBulkDeleteDialogOpen(true)}
+                    disabled={selectedPostIds.length === 0 || bulkDeleteMutation.isPending}
+                  >
+                    <Trash2 className="mr-2 h-4 w-4" />
+                    Excluir selecionados
+                  </Button>
+                </div>
+              </div>
             </CardContent>
           </Card>
 
@@ -1070,6 +1238,13 @@ export default function BlogList() {
               <Table>
                 <TableHeader>
                   <TableRow className="bg-slate-50/50 hover:bg-slate-50/50">
+                    <TableHead className="pl-4 w-[52px]">
+                      <Checkbox
+                        checked={allVisibleSelected ? true : (someVisibleSelected ? "indeterminate" : false)}
+                        onCheckedChange={(checked) => toggleSelectAllVisible(checked === true)}
+                        aria-label="Selecionar todos os posts visíveis"
+                      />
+                    </TableHead>
                     <TableHead className="pl-6 font-semibold text-slate-700">Título</TableHead>
                     <TableHead className="font-semibold text-slate-700">Nota</TableHead>
                     <TableHead className="font-semibold text-slate-700">Status</TableHead>
@@ -1081,7 +1256,7 @@ export default function BlogList() {
                 <TableBody>
                   {isLoading ? (
                     <TableRow>
-                      <TableCell colSpan={6} className="text-center py-8 text-slate-500">
+                      <TableCell colSpan={7} className="text-center py-8 text-slate-500">
                         <div className="flex justify-center items-center gap-2">
                           <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600"></div>
                           Carregando...
@@ -1090,7 +1265,7 @@ export default function BlogList() {
                     </TableRow>
                   ) : filteredPosts.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={6} className="text-center py-12 text-muted-foreground">
+                      <TableCell colSpan={7} className="text-center py-12 text-muted-foreground">
                         <div className="flex flex-col items-center gap-2">
                           <FileText className="h-8 w-8 text-slate-300" />
                           <p>Nenhum post encontrado.</p>
@@ -1103,6 +1278,13 @@ export default function BlogList() {
                       const sv = scoreVisual(postScore);
                       return (
                         <TableRow key={post.id} className="hover:bg-slate-50/50">
+                          <TableCell className="pl-4">
+                            <Checkbox
+                              checked={selectedPostIds.includes(post.id)}
+                              onCheckedChange={(checked) => toggleSelectPost(post.id, checked === true)}
+                              aria-label={`Selecionar post ${post.title}`}
+                            />
+                          </TableCell>
                           <TableCell className="font-medium pl-6">
                             <div className="flex flex-col">
                               <span className="text-slate-900">{post.title}</span>

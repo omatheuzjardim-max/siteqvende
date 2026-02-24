@@ -9,7 +9,8 @@ import {
   Settings, 
   LogOut, 
   LayoutDashboard,
-  FileText
+  FileText,
+  Search
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -111,14 +112,24 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
                 <Link href="/admin/blog" className={`flex items-center px-3 py-2 text-sm font-medium rounded-md transition-colors ${isActive('/admin/blog') ? 'bg-primary text-white shadow-md' : 'hover:bg-slate-800 hover:text-white'}`}>
                     Blog Posts
                 </Link>
-                <Link href="/admin/blog/generator" className={`flex items-center px-3 py-2 text-sm font-medium rounded-md transition-colors ${isActive('/admin/blog/generator') ? 'bg-primary text-white shadow-md' : 'hover:bg-slate-800 hover:text-white'}`}>
-                    Gerador IA
-                </Link>
                 <Link href="/admin/blog/automation/logs" className={`flex items-center px-3 py-2 text-sm font-medium rounded-md transition-colors ${isActive('/admin/blog/automation/logs') ? 'bg-primary text-white shadow-md' : 'hover:bg-slate-800 hover:text-white'}`}>
                     Logs Autopilot
                 </Link>
                 <Link href="/admin/blog/automation/insights" className={`flex items-center px-3 py-2 text-sm font-medium rounded-md transition-colors ${isActive('/admin/blog/automation/insights') ? 'bg-primary text-white shadow-md' : 'hover:bg-slate-800 hover:text-white'}`}>
                     Insights
+                </Link>
+              </div>
+            </div>
+
+            {/* SEO */}
+            <div>
+              <div className="px-3 mb-2 text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center">
+                <Search className="w-3 h-3 mr-2" />
+                SEO
+              </div>
+              <div className="space-y-1">
+                <Link href="/admin/seo" className={`flex items-center px-3 py-2 text-sm font-medium rounded-md transition-colors ${isGroupActive('/admin/seo') ? 'bg-primary text-white shadow-md' : 'hover:bg-slate-800 hover:text-white'}`}>
+                    Painel SEO
                 </Link>
               </div>
             </div>

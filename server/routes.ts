@@ -6,7 +6,7 @@ import { z } from "zod";
 import { AuditResponse, AuditErrorResponse } from "@shared/types";
 import { InsertDiagnostic, insertBlogPostSchema } from "@shared/schema";
 import { validateSeo, SEO_CONFIG } from "./blog/seoGate";
-import { generateBlogPost, suggestTopic, validateConnection, AIConfig, SYSTEM_PROMPT_TEMPLATE, reviewAndFixPost, reviewPostByQualityScores, resolveCoverImageForPostStrategy, deriveExcerptFromHtml, estimateReadingTimeFromHtml } from "./blog/generator";
+import { validateConnection, AIConfig, SYSTEM_PROMPT_TEMPLATE, reviewAndFixPost, reviewPostByQualityScores, resolveCoverImageForPostStrategy } from "./blog/generator";
 import { blogPosts as initialPosts } from "../client/src/content/blog/posts";
 import dns from "dns";
 import { URL } from "url";
@@ -16,7 +16,7 @@ import { LRUCache } from "lru-cache";
 import cors from "cors";
 import { fetchWithSecurity } from "./lib/fetcher";
 import { generateToc, injectIdsInContent } from "./lib/blog-utils";
-import { DEFAULT_TIMEZONE, CRON_INTERVAL_MINUTES, MAX_CONCURRENT_AUDITS, CACHE_TTL, CACHE_MAX, RATE_LIMIT_WINDOW, RATE_LIMIT_MAX, AI_AUTHOR_NAME, AUTHORS, BLOG_CATEGORIES } from "@shared/constants";
+import { DEFAULT_TIMEZONE, CRON_INTERVAL_MINUTES, MAX_CONCURRENT_AUDITS, CACHE_TTL, CACHE_MAX, RATE_LIMIT_WINDOW, RATE_LIMIT_MAX, BLOG_CATEGORIES } from "@shared/constants";
 import { initScheduler, runAutomationLogic, getSchedulerState, SCHEDULER_DEFAULTS, resetSchedulerState, recalculateNextScheduled, rescheduleSchedulerTimer } from "./blog/scheduler";
 import { DEDUP_CONFIG } from "./blog/dedup";
 import { ERROR_TO_CONTENT_MAP, getRecommendedPostsForError, getDiagnosticFrequencyWeights } from "./blog/analyzer";
@@ -270,6 +270,7 @@ export async function registerRoutes(
           intervalMinutes: CRON_INTERVAL_MINUTES,
           timezone: DEFAULT_TIMEZONE,
           postingMode: SCHEDULER_DEFAULTS.postingMode,
+          fixedIntervalMinutes: SCHEDULER_DEFAULTS.intervalMinutes,
           intervalMinSeconds: SCHEDULER_DEFAULTS.intervalMinSeconds,
           intervalMaxSeconds: SCHEDULER_DEFAULTS.intervalMaxSeconds
         },
@@ -286,71 +287,14 @@ export async function registerRoutes(
           activeWindowEnd: SCHEDULER_DEFAULTS.activeWindowEnd,
           postingMode: SCHEDULER_DEFAULTS.postingMode,
           intervalMinSeconds: SCHEDULER_DEFAULTS.intervalMinSeconds,
-          intervalMaxSeconds: SCHEDULER_DEFAULTS.intervalMaxSeconds
+          intervalMaxSeconds: SCHEDULER_DEFAULTS.intervalMaxSeconds,
+          intervalMinutes: SCHEDULER_DEFAULTS.intervalMinutes
         }
       };
       res.json(rules);
     } catch (error) {
       console.error("Error fetching automation rules:", error);
       res.status(500).json({ ok: false, message: "Erro ao buscar regras" });
-    }
-  });
-
-  app.get("/api/admin/blog/automation/today-stats", requireAdmin, async (req, res) => {
-    try {
-      const posts = await storage.getBlogPosts();
-
-      const formatter = new Intl.DateTimeFormat("pt-BR", {
-        timeZone: DEFAULT_TIMEZONE,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit"
-      });
-
-      const now = new Date();
-      const nowParts = formatter.formatToParts(now);
-      const todayDay = nowParts.find(p => p.type === "day")?.value;
-      const todayMonth = nowParts.find(p => p.type === "month")?.value;
-      const todayYear = nowParts.find(p => p.type === "year")?.value;
-
-      const publishedToday = posts.filter(p => {
-        if (p.status !== "published") return false;
-        const baseDate = p.publishedAt || p.updatedAt;
-        if (!baseDate) return false;
-        const dParts = formatter.formatToParts(new Date(baseDate));
-        const dDay = dParts.find(pt => pt.type === "day")?.value;
-        const dMonth = dParts.find(pt => pt.type === "month")?.value;
-        const dYear = dParts.find(pt => pt.type === "year")?.value;
-        return dDay === todayDay && dMonth === todayMonth && dYear === todayYear;
-      });
-
-      const automationPosts = publishedToday.filter(p => p.author === AI_AUTHOR_NAME);
-      const manualPosts = publishedToday.filter(p => p.author !== AI_AUTHOR_NAME);
-
-      const rawSettings = await storage.getSystemSetting("blog_automation");
-      const postsPerDay = Math.max(
-        1,
-        Math.min(
-          typeof rawSettings?.postsPerDay === "number" ? rawSettings.postsPerDay : SCHEDULER_DEFAULTS.postsPerDay,
-          12
-        )
-      );
-
-      res.json({
-        today: formatter.format(now).split(" ")[0],
-        timezone: DEFAULT_TIMEZONE,
-        postsPerDay,
-        counts: {
-          total: publishedToday.length,
-          automation: automationPosts.length,
-          manual: manualPosts.length
-        }
-      });
-    } catch (error) {
-      console.error("Error fetching today stats:", error);
-      res.status(500).json({ ok: false, message: "Erro ao buscar estatísticas de hoje" });
     }
   });
 
@@ -438,6 +382,1418 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Status error:", error);
       res.status(500).json({ ok: false, message: "Erro ao buscar status" });
+    }
+  });
+
+  // SEO Inventory (MVP) - unified backend inventory for SITE + SEO + BLOG
+  app.get("/api/admin/seo/inventory", requireAdmin, async (req, res) => {
+    try {
+      const [publishedPosts, allPosts, diagnostics, redirectsRaw, deletedSlugsRaw] = await Promise.all([
+        storage.listBlogPosts({ status: "published", limit: 5000 }),
+        storage.listBlogPosts({ limit: 5000 }),
+        storage.getDiagnostics(),
+        storage.getSystemSetting("blog_slug_redirects"),
+        storage.getSystemSetting("blog_deleted_slugs"),
+      ]);
+
+      const redirects = parseJsonValue<Record<string, string>>(redirectsRaw, {});
+      const deletedSlugs = parseJsonValue<any[]>(deletedSlugsRaw, []);
+
+      const inventoryWarnings: string[] = [];
+      const blogReports = allPosts.flatMap((post) => {
+        try {
+          const quality = evaluatePostQuality(post as any);
+          const seo = parseSeoParamsObject(post.seoParams);
+          return [{ post, quality, seo }];
+        } catch (err) {
+          console.error("SEO Inventory postQuality error:", { postId: post?.id, slug: post?.slug, err });
+          inventoryWarnings.push(`post_quality_failed:${post?.id ?? "unknown"}`);
+          return [];
+        }
+      });
+
+      const publishedReports = blogReports.filter(({ post }) => post.status === "published");
+
+      const avgScore = (values: number[]) => values.length ? Math.round(values.reduce((a, b) => a + b, 0) / values.length) : null;
+      const blogScoreValues = publishedReports.map((r) => r.quality.scores.final).filter((n) => Number.isFinite(n));
+      const blogSeoValues = publishedReports.map((r) => r.quality.scores.seo).filter((n) => Number.isFinite(n));
+      const blogNaturalValues = publishedReports.map((r) => r.quality.scores.editorial).filter((n) => Number.isFinite(n));
+      const blogDepthValues = publishedReports.map((r) => r.quality.scores.depth).filter((n) => Number.isFinite(n));
+
+      const blogIssueCounts = new Map<string, { count: number; label: string; severity: "fail" | "warn" }>();
+      let publishedWithBlockers = 0;
+      let publishedWithWarnings = 0;
+      let publishedWithoutInternalLinks = 0;
+      let publishedWeakMetaDescription = 0;
+
+      for (const { post, quality } of publishedReports) {
+        if ((quality.blockers || []).length > 0) publishedWithBlockers++;
+        if ((quality.warnings || []).length > 0) publishedWithWarnings++;
+
+        const internalLinksField = quality.fieldScores?.internalLinks;
+        if (internalLinksField && internalLinksField.status === "fail") {
+          publishedWithoutInternalLinks++;
+        }
+
+        const metaDescField = quality.fieldScores?.metaDescription;
+        if (metaDescField && metaDescField.status !== "pass") {
+          publishedWeakMetaDescription++;
+        }
+
+        Object.values(quality.fieldScores || {}).forEach((field) => {
+          (field.checks || []).forEach((check) => {
+            if (check.status === "pass") return;
+            const key = `${field.id}:${check.id}`;
+            const current = blogIssueCounts.get(key);
+            const severity: "fail" | "warn" = check.status === "fail" ? "fail" : "warn";
+            if (current) {
+              current.count += 1;
+              if (severity === "fail") current.severity = "fail";
+            } else {
+              blogIssueCounts.set(key, { count: 1, label: `${field.label}: ${check.label}`, severity });
+            }
+          });
+        });
+      }
+
+      const worstPosts = publishedReports
+        .map(({ post, quality, seo }) => ({
+          id: post.id,
+          slug: post.slug,
+          title: post.title,
+          category: post.category,
+          score: quality.scores.final,
+          seoScore: quality.scores.seo,
+          editorialScore: quality.scores.editorial,
+          depthScore: quality.scores.depth,
+          status: post.status,
+          targetTag: String(seo?.targetTag || ""),
+          topIssues: Object.values(quality.fieldScores || {})
+            .flatMap((field) =>
+              (field.checks || [])
+                .filter((c) => c.status !== "pass")
+                .map((c) => ({ field: field.label, check: c.label, status: c.status }))
+            )
+            .slice(0, 5),
+        }))
+        .sort((a, b) => (a.score ?? 0) - (b.score ?? 0))
+        .slice(0, 10);
+
+      const clusterByCategory = new Map<string, number>();
+      const clusterByTag = new Map<string, number>();
+      for (const { post, seo } of publishedReports) {
+        const category = String(post.category || "Sem categoria").trim() || "Sem categoria";
+        clusterByCategory.set(category, (clusterByCategory.get(category) || 0) + 1);
+
+        const tag = String(seo?.targetTag || "").trim();
+        if (tag) clusterByTag.set(tag, (clusterByTag.get(tag) || 0) + 1);
+      }
+
+      const parseChecks = (diag: any) => parseJsonValue<any>(diag?.checks, {});
+      const diagnosticsChecks = diagnostics.flatMap((d) => {
+        try {
+          return [parseChecks(d)];
+        } catch (err) {
+          console.error("SEO Inventory diagnostics parse error:", { diagnosticId: (d as any)?.id, err });
+          inventoryWarnings.push(`diagnostic_parse_failed:${(d as any)?.id ?? "unknown"}`);
+          return [];
+        }
+      });
+      const diagnosticsTotal = diagnosticsChecks.length;
+
+      const coverageCounters = {
+        schemaOrg: 0,
+        openGraph: 0,
+        noindex: 0,
+        h1Ok: 0,
+        multipleH1: 0,
+        imagesAltOk: 0,
+        robotsMeta: 0,
+        sitemapSignal: 0,
+        blogSignals: 0,
+      };
+
+      const diagnosticsIssueCounts = new Map<string, { count: number; label: string }>();
+      const incDiagIssue = (key: string, label: string) => {
+        const current = diagnosticsIssueCounts.get(key);
+        if (current) current.count += 1;
+        else diagnosticsIssueCounts.set(key, { count: 1, label });
+      };
+
+      for (const checks of diagnosticsChecks) {
+        const seoExtras = checks?.seoExtras || {};
+        if (seoExtras.hasSchemaOrg) coverageCounters.schemaOrg++;
+        else incDiagIssue("missing_schema", "Sem Schema.org");
+
+        if (seoExtras.hasOpenGraph) coverageCounters.openGraph++;
+        else incDiagIssue("missing_og", "Sem Open Graph");
+
+        if (seoExtras.hasNoindex) {
+          coverageCounters.noindex++;
+          incDiagIssue("noindex_active", "Noindex ativo");
+        }
+
+        const hasH1 = !!seoExtras.hasH1;
+        const hasMultipleH1 = !!seoExtras.hasMultipleH1;
+        if (hasH1 && !hasMultipleH1) coverageCounters.h1Ok++;
+        if (hasMultipleH1) {
+          coverageCounters.multipleH1++;
+          incDiagIssue("multiple_h1", "Múltiplos H1");
+        }
+        if (!hasH1) incDiagIssue("missing_h1", "H1 ausente");
+
+        const imagesCount = Number(seoExtras.imagesCount || 0);
+        const imagesWithoutAlt = Number(seoExtras.imagesWithoutAlt || 0);
+        if (imagesCount === 0 || imagesWithoutAlt === 0) coverageCounters.imagesAltOk++;
+        if (imagesWithoutAlt > 0) incDiagIssue("images_without_alt", "Imagens sem ALT");
+
+        if (seoExtras.hasRobotsMeta) coverageCounters.robotsMeta++;
+        else incDiagIssue("missing_robots_meta", "Meta robots ausente");
+
+        if (seoExtras.hasSitemapLinkTag) coverageCounters.sitemapSignal++;
+        else incDiagIssue("missing_sitemap_signal", "Sem sinal de sitemap");
+
+        if (seoExtras.hasBlogSignals) coverageCounters.blogSignals++;
+        else incDiagIssue("missing_blog_signal", "Sem sinais de blog/conteúdo");
+      }
+
+      const pct = (count: number) => diagnosticsTotal > 0 ? Math.round((count / diagnosticsTotal) * 100) : null;
+
+      const robotsPath = path.resolve(process.cwd(), "client/public/robots.txt");
+      const robotsExists = fs.existsSync(robotsPath);
+      let robotsContent = "";
+      if (robotsExists) {
+        try {
+          robotsContent = fs.readFileSync(robotsPath, "utf8");
+        } catch {
+          robotsContent = "";
+        }
+      }
+      const robotsHasSitemapDirective = /(^|\n)\s*Sitemap:\s*https?:\/\/\S+/i.test(robotsContent);
+      const robotsDisallowsAll = /(^|\n)\s*Disallow:\s*\/\s*$/im.test(robotsContent) && /User-agent:\s*\*/i.test(robotsContent);
+
+      const publicBaseUrl = (process.env.PUBLIC_BASE_URL || process.env.SITE_URL || "").replace(/\/+$/, "");
+      const categoryCount = BLOG_CATEGORIES.length;
+      const seoCoreRoutes = ["/", "/avaliar", "/blog"];
+      const staticRouteCount = seoCoreRoutes.length;
+      const sitemapUrlCount = staticRouteCount + categoryCount + publishedPosts.length;
+
+      const redirectCount = Object.keys(redirects || {}).filter((k) => String(k || "").trim()).length;
+      const tombstoneCount = Array.isArray(deletedSlugs)
+        ? deletedSlugs.filter((entry) => {
+            const slug = typeof entry === "string" ? entry : entry?.slug;
+            return !!String(slug || "").trim();
+          }).length
+        : 0;
+
+      const alerts: Array<{
+        severity: "high" | "medium" | "low";
+        domain: "site" | "blog" | "inventory";
+        code: string;
+        message: string;
+        action: string;
+        actionHref?: string;
+        actionLabel?: string;
+      }> = [];
+      const marketAlerts: Array<{
+        severity: "high" | "medium" | "low";
+        domain: "diagnostics";
+        code: string;
+        message: string;
+        action: string;
+        actionHref?: string;
+        actionLabel?: string;
+      }> = [];
+
+      if (!publicBaseUrl) {
+        alerts.push({
+          severity: "high",
+          domain: "site",
+          code: "base_url_missing",
+          message: "PUBLIC_BASE_URL / SITE_URL não configurado. Canonicals podem ficar incorretos em produção.",
+          action: "Defina PUBLIC_BASE_URL e SITE_URL no ambiente de produção (Railway).",
+          actionHref: "/admin/configuracoes",
+          actionLabel: "Abrir Configurações",
+        });
+      }
+
+      if (!robotsExists) {
+        alerts.push({
+          severity: "high",
+          domain: "site",
+          code: "robots_missing",
+          message: "robots.txt não encontrado em client/public/robots.txt.",
+          action: "Criar robots.txt com diretiva de sitemap e regras de rastreamento.",
+          actionHref: "/admin/seo/indexacao",
+          actionLabel: "Ver Indexação",
+        });
+      } else if (!robotsHasSitemapDirective) {
+        alerts.push({
+          severity: "medium",
+          domain: "site",
+          code: "robots_without_sitemap",
+          message: "robots.txt existe, mas não aponta para o sitemap.",
+          action: "Adicionar linha Sitemap: https://SEU_DOMINIO/sitemap.xml no robots.txt.",
+          actionHref: "/admin/seo/indexacao",
+          actionLabel: "Ver Indexação",
+        });
+      }
+
+      if (robotsDisallowsAll) {
+        alerts.push({
+          severity: "high",
+          domain: "site",
+          code: "robots_disallow_all",
+          message: "robots.txt parece bloquear todo o site (Disallow: / para User-agent: *).",
+          action: "Revisar robots.txt para não impedir indexação acidental em produção.",
+          actionHref: "/admin/seo/indexacao",
+          actionLabel: "Ver Indexação",
+        });
+      }
+
+      if (publishedPosts.length === 0) {
+        alerts.push({
+          severity: "medium",
+          domain: "blog",
+          code: "blog_without_published_posts",
+          message: "Sitemap ativo, mas não há posts publicados no blog.",
+          action: "Publicar posts do blog ou revisar automação para gerar conteúdo publicado.",
+          actionHref: "/admin/blog",
+          actionLabel: "Abrir Blog",
+        });
+      }
+
+      if (publishedWithoutInternalLinks > 0) {
+        alerts.push({
+          severity: "medium",
+          domain: "blog",
+          code: "published_posts_without_internal_links",
+          message: `${publishedWithoutInternalLinks} posts publicados com problema de links internos.`,
+          action: "Revisar posts com baixa nota em Links Internos no editor de posts.",
+          actionHref: "/admin/seo/blog?status=published&issueField=internalLinks&issueStatus=fail",
+          actionLabel: "Abrir SEO do Blog",
+        });
+      }
+
+      if (publishedWeakMetaDescription > 0) {
+        alerts.push({
+          severity: "low",
+          domain: "blog",
+          code: "published_posts_meta_description_weak",
+          message: `${publishedWeakMetaDescription} posts publicados com Meta Description abaixo do ideal/ajuste.`,
+          action: "Usar o botão 'Corrigir SEO (Score)' nos posts com score baixo em Meta Description.",
+          actionHref: "/admin/seo/blog?status=published&issueField=metaDescription",
+          actionLabel: "Abrir SEO do Blog",
+        });
+      }
+
+      if (diagnosticsTotal > 0 && coverageCounters.noindex > 0) {
+        marketAlerts.push({
+          severity: "high",
+          domain: "diagnostics",
+          code: "diagnostics_noindex_detected",
+          message: `${coverageCounters.noindex} diagnósticos detectaram páginas com noindex ativo.`,
+          action: "Priorizar validação de indexação e remoção de noindex onde não for intencional.",
+          actionHref: "/admin/inteligencia",
+          actionLabel: "Abrir Diagnósticos",
+        });
+      }
+
+      if (inventoryWarnings.length > 0) {
+        alerts.push({
+          severity: "low",
+          domain: "inventory",
+          code: "seo_inventory_partial_data",
+          message: `Inventário SEO gerado com dados parciais (${inventoryWarnings.length} registros falharam ao processar).`,
+          action: "Revisar logs do backend e corrigir posts/diagnósticos com dados inconsistentes.",
+          actionHref: "/admin/seo/blog",
+          actionLabel: "Abrir SEO do Blog",
+        });
+      }
+
+      const groupedAlerts = Array.from(
+        alerts.reduce((acc, alert) => {
+          const key = alert.domain;
+          const current = acc.get(key) || {
+            domain: key,
+            total: 0,
+            high: 0,
+            medium: 0,
+            low: 0,
+            topAlert: null as null | typeof alert,
+            actionHref: undefined as string | undefined,
+            actionLabel: undefined as string | undefined,
+          };
+          current.total += 1;
+          current[alert.severity] += 1;
+          if (
+            !current.topAlert ||
+            (alert.severity === "high" && current.topAlert.severity !== "high") ||
+            (alert.severity === "medium" && current.topAlert.severity === "low")
+          ) {
+            current.topAlert = alert;
+            current.actionHref = alert.actionHref;
+            current.actionLabel = alert.actionLabel;
+          }
+          acc.set(key, current);
+          return acc;
+        }, new Map<string, any>()).values()
+      ).sort((a, b) => {
+        const weight = (g: any) => g.high * 100 + g.medium * 10 + g.low;
+        return weight(b) - weight(a);
+      });
+      const groupedMarketAlerts = Array.from(
+        marketAlerts.reduce((acc, alert) => {
+          const key = alert.domain;
+          const current = acc.get(key) || {
+            domain: key,
+            total: 0,
+            high: 0,
+            medium: 0,
+            low: 0,
+            topAlert: null as null | typeof alert,
+            actionHref: undefined as string | undefined,
+            actionLabel: undefined as string | undefined,
+          };
+          current.total += 1;
+          current[alert.severity] += 1;
+          if (
+            !current.topAlert ||
+            (alert.severity === "high" && current.topAlert.severity !== "high") ||
+            (alert.severity === "medium" && current.topAlert.severity === "low")
+          ) {
+            current.topAlert = alert;
+            current.actionHref = alert.actionHref;
+            current.actionLabel = alert.actionLabel;
+          }
+          acc.set(key, current);
+          return acc;
+        }, new Map<string, any>()).values()
+      ).sort((a, b) => {
+        const weight = (g: any) => g.high * 100 + g.medium * 10 + g.low;
+        return weight(b) - weight(a);
+      });
+
+      const clampPct = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
+      const weightedPct = (items: Array<{ value: number | boolean | null; weight: number }>) => {
+        const totalWeight = items.reduce((sum, item) => sum + item.weight, 0);
+        if (totalWeight <= 0) return null;
+        const weighted = items.reduce((sum, item) => {
+          const pct =
+            typeof item.value === "boolean"
+              ? (item.value ? 100 : 0)
+              : typeof item.value === "number"
+                ? item.value
+                : 0;
+          return sum + pct * item.weight;
+        }, 0);
+        return clampPct(weighted / totalWeight);
+      };
+
+      const publishedPostCount = publishedPosts.length;
+      const blogCoverageMetaTitlePct = publishedPostCount
+        ? clampPct((publishedPosts.filter((p) => !!String(p.metaTitle || "").trim()).length / publishedPostCount) * 100)
+        : null;
+      const blogCoverageMetaDescriptionPct = publishedPostCount
+        ? clampPct((publishedPosts.filter((p) => !!String(p.metaDescription || "").trim()).length / publishedPostCount) * 100)
+        : null;
+      const blogCoverageCanonicalPct = publishedPostCount
+        ? clampPct((publishedPosts.filter((p) => !!String(p.canonicalPath || "").trim()).length / publishedPostCount) * 100)
+        : null;
+      const blogCoverageCoverAltPct = publishedPostCount
+        ? clampPct((publishedPosts.filter((p) => {
+            const seo = parseSeoParamsObject(p.seoParams);
+            return !!String((p as any).coverImageAlt || "").trim() || !!String(seo?.imageResult?.alt || "").trim();
+          }).length / publishedPostCount) * 100)
+        : null;
+
+      const siteStructureBaseScore = weightedPct([
+        { value: !!publicBaseUrl, weight: 25 },
+        { value: robotsExists, weight: 10 },
+        { value: robotsHasSitemapDirective, weight: 10 },
+        { value: !robotsDisallowsAll, weight: 15 },
+        { value: blogCoverageMetaTitlePct, weight: 10 },
+        { value: blogCoverageMetaDescriptionPct, weight: 10 },
+        { value: blogCoverageCanonicalPct, weight: 10 },
+        { value: blogCoverageCoverAltPct, weight: 10 },
+      ]);
+
+      const internalSeoMotherScore =
+        typeof siteStructureBaseScore === "number" && typeof avgScore(blogScoreValues) === "number"
+          ? clampPct(siteStructureBaseScore * 0.45 + avgScore(blogScoreValues)! * 0.55)
+          : (typeof avgScore(blogScoreValues) === "number" ? avgScore(blogScoreValues)! : siteStructureBaseScore);
+
+      const inventory = {
+        generatedAt: new Date().toISOString(),
+        version: 1,
+        scores: {
+          internalSeoMother: internalSeoMotherScore,
+          siteStructureBase: siteStructureBaseScore,
+          blogEditorialAverage: avgScore(blogScoreValues),
+          blogSeoAverage: avgScore(blogSeoValues),
+        },
+        site: {
+          infra: {
+            publicBaseUrl: publicBaseUrl || null,
+            canonicalBaseUrlConfigured: !!publicBaseUrl,
+            robots: {
+              exists: robotsExists,
+              path: "client/public/robots.txt",
+              hasSitemapDirective: robotsHasSitemapDirective,
+              disallowAll: robotsDisallowsAll,
+            },
+            sitemap: {
+              dynamicRoute: "/sitemap.xml",
+              ok: true,
+              staticRouteCount,
+              categoryUrlCount: categoryCount,
+              publishedPostUrlCount: publishedPosts.length,
+              urlCount: sitemapUrlCount,
+            },
+            redirects: {
+              redirects301Count: redirectCount,
+              tombstones410Count: tombstoneCount,
+            },
+          },
+          pages: {
+            keyPagesCoverage: {
+              inspectionMode: "mvp-manifest+db",
+              fullyRenderedChecksImplemented: false,
+              reason: "MVP ainda não faz render inspection/crawler. Fase /admin/seo/indexacao vai validar meta/canonical/og/schema por URL.",
+              coreRoutes: seoCoreRoutes.map((url) => ({ url, source: "site-manifest" as const })),
+              blogCategories: BLOG_CATEGORIES.map((c) => ({
+                url: `/blog/categoria/${c.id}`,
+                categoryId: c.id,
+                label: c.label,
+                source: "category-manifest" as const,
+              })),
+              recentPublishedSample: publishedPosts.slice(0, 20).map((p) => ({
+                url: `/blog/${p.slug}`,
+                slug: p.slug,
+                title: p.title,
+                canonicalPath: p.canonicalPath || `/blog/${p.slug}`,
+                hasMetaTitle: !!String(p.metaTitle || "").trim(),
+                hasMetaDescription: !!String(p.metaDescription || "").trim(),
+                hasCanonicalPath: !!String(p.canonicalPath || "").trim(),
+                hasCoverImage: !!String(p.coverImage || "").trim(),
+                source: "blog-db" as const,
+              })),
+            },
+          },
+          schemaDefaults: {
+            homeSchemaInventoryImplemented: false,
+            reason: "MVP ainda não inspecciona HTML renderizado das páginas públicas.",
+          },
+        },
+        blog: {
+          totals: {
+            all: allPosts.length,
+            published: allPosts.filter((p) => p.status === "published").length,
+            review: allPosts.filter((p) => p.status === "review").length,
+            draft: allPosts.filter((p) => p.status === "draft").length,
+            scheduled: allPosts.filter((p) => p.status === "scheduled").length,
+          },
+          scores: {
+            averageFinal: avgScore(blogScoreValues),
+            averageSeo: avgScore(blogSeoValues),
+            averageEditorialNaturalness: avgScore(blogNaturalValues),
+            averageEditorialDepth: avgScore(blogDepthValues),
+            publishedWithBlockers,
+            publishedWithWarnings,
+          },
+          topIssues: Array.from(blogIssueCounts.entries())
+            .map(([key, value]) => ({ key, ...value }))
+            .sort((a, b) => (b.severity === "fail" ? 1 : 0) - (a.severity === "fail" ? 1 : 0) || b.count - a.count)
+            .slice(0, 12),
+          worstPosts,
+          clusters: {
+            byCategory: Array.from(clusterByCategory.entries())
+              .map(([category, count]) => ({ category, count }))
+              .sort((a, b) => b.count - a.count),
+            byTargetTag: Array.from(clusterByTag.entries())
+              .map(([tag, count]) => ({ tag, count }))
+              .sort((a, b) => b.count - a.count)
+              .slice(0, 30),
+          },
+        },
+        diagnostics: {
+          totals: {
+            total: diagnosticsTotal,
+          },
+          coverage: {
+            schemaOrg: { count: coverageCounters.schemaOrg, pct: pct(coverageCounters.schemaOrg) },
+            openGraph: { count: coverageCounters.openGraph, pct: pct(coverageCounters.openGraph) },
+            noindex: { count: coverageCounters.noindex, pct: pct(coverageCounters.noindex) },
+            h1Ok: { count: coverageCounters.h1Ok, pct: pct(coverageCounters.h1Ok) },
+            multipleH1: { count: coverageCounters.multipleH1, pct: pct(coverageCounters.multipleH1) },
+            imagesAltOk: { count: coverageCounters.imagesAltOk, pct: pct(coverageCounters.imagesAltOk) },
+            robotsMeta: { count: coverageCounters.robotsMeta, pct: pct(coverageCounters.robotsMeta) },
+            sitemapSignal: { count: coverageCounters.sitemapSignal, pct: pct(coverageCounters.sitemapSignal) },
+            blogSignals: { count: coverageCounters.blogSignals, pct: pct(coverageCounters.blogSignals) },
+          },
+          topIssues: Array.from(diagnosticsIssueCounts.entries())
+            .map(([key, value]) => ({ key, ...value }))
+            .sort((a, b) => b.count - a.count)
+            .slice(0, 12),
+        },
+        alerts,
+        groupedAlerts,
+        marketAlerts,
+        groupedMarketAlerts,
+        inventoryWarnings,
+      };
+
+      res.json(inventory);
+    } catch (error) {
+      console.error("SEO Inventory Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao gerar inventário SEO." });
+    }
+  });
+
+  // SEO Blog Detail (MVP) - backend-driven list for /admin/seo/blog
+  app.get("/api/admin/seo/blog", requireAdmin, async (req, res) => {
+    try {
+      const statusFilter = String(req.query.status || "all").trim();
+      const categoryFilter = String(req.query.category || "all").trim();
+      const tagFilter = String(req.query.tag || "all").trim();
+      const issueFieldFilter = String(req.query.issueField || "all").trim();
+      const issueStatusFilter = String(req.query.issueStatus || "all").trim();
+      const minScoreRaw = Number(req.query.minScore ?? "");
+      const minScore = Number.isFinite(minScoreRaw) ? Math.max(0, Math.min(100, minScoreRaw)) : null;
+      const search = String(req.query.search || "").trim().toLowerCase();
+      const limitRaw = Number(req.query.limit ?? 200);
+      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(1000, limitRaw)) : 200;
+
+      const storageFilters: { status?: string; category?: string; limit?: number } = { limit: 5000 };
+      if (statusFilter !== "all") storageFilters.status = statusFilter;
+      if (categoryFilter !== "all") storageFilters.category = normalizeBlogCategoryValue(categoryFilter);
+
+      const posts = await storage.listBlogPosts(storageFilters);
+
+      const rows = posts.flatMap((post) => {
+        try {
+          const quality = evaluatePostQuality(post as any);
+          const seo = parseSeoParamsObject(post.seoParams);
+          const targetTag = String(seo?.targetTag || "").trim();
+          const issues = Object.values(quality.fieldScores || {})
+            .flatMap((field: any) =>
+              (field.checks || [])
+                .filter((c: any) => c.status !== "pass")
+                .map((c: any) => ({
+                  fieldId: field.id,
+                  fieldLabel: field.label,
+                  checkId: c.id,
+                  checkLabel: c.label,
+                  status: c.status,
+                }))
+            );
+
+          return [{
+            id: post.id,
+            title: post.title,
+            slug: post.slug,
+            status: post.status,
+            category: post.category,
+            targetTag,
+            publishedAt: post.publishedAt,
+            updatedAt: post.updatedAt,
+            scores: quality.scores,
+            blockersCount: (quality.blockers || []).length,
+            warningsCount: (quality.warnings || []).length,
+            topIssues: issues.slice(0, 5),
+            quality,
+          }];
+        } catch (err) {
+          console.error("SEO Blog list quality error:", { postId: post?.id, slug: post?.slug, err });
+          return [];
+        }
+      });
+
+      const filtered = rows.filter((row) => {
+        if (tagFilter !== "all" && row.targetTag !== tagFilter) return false;
+        if (minScore !== null && (row.scores?.final ?? 0) < minScore) return false;
+        if (issueFieldFilter !== "all") {
+          const fieldScore = (row.quality?.fieldScores as any)?.[issueFieldFilter];
+          if (!fieldScore || fieldScore.status === "pass") return false;
+          if (issueStatusFilter !== "all" && fieldScore.status !== issueStatusFilter) return false;
+        }
+        if (search) {
+          const hay = `${row.title} ${row.slug} ${row.category || ""} ${row.targetTag || ""}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
+
+      const sorted = filtered.sort((a, b) => {
+        const scoreA = Number(a.scores?.final ?? 0);
+        const scoreB = Number(b.scores?.final ?? 0);
+        if (scoreA !== scoreB) return scoreA - scoreB; // weakest first
+        const aTime = a.updatedAt ? new Date(a.updatedAt).getTime() : 0;
+        const bTime = b.updatedAt ? new Date(b.updatedAt).getTime() : 0;
+        return bTime - aTime;
+      });
+
+      const pageRows = sorted.slice(0, limit);
+
+      const sourceForFacets = rows; // facets from current status/category scope, before tag/min/search refinements
+      const facets = {
+        statuses: Array.from(new Set(rows.map((r) => String(r.status || "").trim()).filter(Boolean)))
+          .sort()
+          .map((value) => ({ value, count: rows.filter((r) => r.status === value).length })),
+        categories: Array.from(new Set(sourceForFacets.map((r) => String(r.category || "").trim()).filter(Boolean)))
+          .sort((a, b) => a.localeCompare(b, "pt-BR"))
+          .map((value) => ({ value, count: sourceForFacets.filter((r) => r.category === value).length })),
+        targetTags: Array.from(new Set(sourceForFacets.map((r) => String(r.targetTag || "").trim()).filter(Boolean)))
+          .sort((a, b) => a.localeCompare(b, "pt-BR"))
+          .map((value) => ({ value, count: sourceForFacets.filter((r) => r.targetTag === value).length })),
+        issueFields: Array.from(
+          sourceForFacets.reduce((acc, r) => {
+            Object.values((r.quality?.fieldScores || {}) as any).forEach((field: any) => {
+              if (!field?.id || !field?.label || field?.status === "pass") return;
+              const current = acc.get(field.id) || { value: field.id, label: field.label, count: 0 };
+              current.count += 1;
+              acc.set(field.id, current);
+            });
+            return acc;
+          }, new Map<string, { value: string; label: string; count: number }>())
+        ).sort((a, b) => b.count - a.count),
+      };
+
+      const avg = (arr: number[]) => arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null;
+      const summary = {
+        totalRows: rows.length,
+        filteredRows: filtered.length,
+        returnedRows: pageRows.length,
+        averageFinal: avg(filtered.map((r) => Number(r.scores?.final ?? 0))),
+        averageSeo: avg(filtered.map((r) => Number(r.scores?.seo ?? 0))),
+        averageEditorial: avg(filtered.map((r) => Number(r.scores?.editorial ?? 0))),
+        averageDepth: avg(filtered.map((r) => Number(r.scores?.depth ?? 0))),
+        withBlockers: filtered.filter((r) => r.blockersCount > 0).length,
+        withWarnings: filtered.filter((r) => r.warningsCount > 0).length,
+      };
+
+      res.json({
+        filters: {
+          status: statusFilter,
+          category: categoryFilter,
+          tag: tagFilter,
+          issueField: issueFieldFilter,
+          issueStatus: issueStatusFilter,
+          minScore,
+          search,
+          limit,
+        },
+        summary,
+        facets,
+        rows: pageRows.map((r) => ({
+          id: r.id,
+          title: r.title,
+          slug: r.slug,
+          status: r.status,
+          category: r.category,
+          targetTag: r.targetTag || null,
+          publishedAt: r.publishedAt,
+          updatedAt: r.updatedAt,
+          scores: r.scores,
+          blockersCount: r.blockersCount,
+          warningsCount: r.warningsCount,
+          topIssues: r.topIssues,
+        })),
+      });
+    } catch (error) {
+      console.error("SEO Blog List Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao carregar visão de SEO do blog." });
+    }
+  });
+
+  // SEO Indexation Detail (MVP) - backend inventory for key URLs without render crawler
+  app.get("/api/admin/seo/indexacao", requireAdmin, async (req, res) => {
+    try {
+      const limitRaw = Number(req.query.limit ?? 200);
+      const limit = Number.isFinite(limitRaw) ? Math.max(20, Math.min(1000, limitRaw)) : 200;
+      const includeDrafts = String(req.query.includeDrafts || "false").toLowerCase() === "true";
+      const inspect = String(req.query.inspect || "false").toLowerCase() === "true";
+      const inspectLimitRaw = Number(req.query.inspectLimit ?? 40);
+      const inspectLimit = Number.isFinite(inspectLimitRaw) ? Math.max(1, Math.min(200, inspectLimitRaw)) : 40;
+
+      const [publishedPosts, allPosts, redirectsRaw, deletedSlugsRaw] = await Promise.all([
+        storage.listBlogPosts({ status: "published", limit: 5000 }),
+        includeDrafts ? storage.listBlogPosts({ limit: 5000 }) : Promise.resolve([] as any[]),
+        storage.getSystemSetting("blog_slug_redirects"),
+        storage.getSystemSetting("blog_deleted_slugs"),
+      ]);
+
+      const redirects = parseJsonValue<Record<string, string>>(redirectsRaw, {});
+      const deletedSlugs = parseJsonValue<any[]>(deletedSlugsRaw, []);
+      const publicBaseUrl = (process.env.PUBLIC_BASE_URL || process.env.SITE_URL || "").replace(/\/+$/, "");
+
+      const robotsPath = path.resolve(process.cwd(), "client/public/robots.txt");
+      const robotsExists = fs.existsSync(robotsPath);
+      let robotsContent = "";
+      if (robotsExists) {
+        try {
+          robotsContent = fs.readFileSync(robotsPath, "utf8");
+        } catch {
+          robotsContent = "";
+        }
+      }
+      const robotsHasSitemapDirective = /(^|\n)\s*Sitemap:\s*https?:\/\/\S+/i.test(robotsContent);
+      const robotsDisallowsAll = /(^|\n)\s*Disallow:\s*\/\s*$/im.test(robotsContent) && /User-agent:\s*\*/i.test(robotsContent);
+
+      const coreRoutes = ["/", "/avaliar", "/blog"];
+      const categoryRows = BLOG_CATEGORIES.map((c) => ({
+        url: `/blog/categoria/${c.id}`,
+        type: "blog_category" as const,
+        label: c.label,
+      }));
+
+      const postRows = publishedPosts
+        .slice(0, limit)
+        .map((post) => {
+          const seo = parseSeoParamsObject(post.seoParams);
+          const quality = (() => {
+            try { return evaluatePostQuality(post as any); } catch { return null; }
+          })();
+          return {
+            id: post.id,
+            url: `/blog/${post.slug}`,
+            type: "blog_post" as const,
+            slug: post.slug,
+            title: post.title,
+            category: post.category || null,
+            targetTag: String(seo?.targetTag || "").trim() || null,
+            status: post.status,
+            expectedHttpStatus: 200,
+            metaTitleOk: !!String(post.metaTitle || "").trim(),
+            metaDescriptionOk: !!String(post.metaDescription || "").trim(),
+            canonicalOk: !!String(post.canonicalPath || "").trim(),
+            coverImageOk: !!String(post.coverImage || "").trim(),
+            coverImageAltOk: !!String((post as any).coverImageAlt || "").trim() || !!String(seo?.imageResult?.alt || "").trim(),
+            schemaStatus: "unknown" as const,
+            ogStatus: "unknown" as const,
+            scoreFinal: quality?.scores?.final ?? null,
+            noindexStatus: "unknown" as const,
+            publishedAt: post.publishedAt || null,
+            updatedAt: post.updatedAt || null,
+          };
+        });
+
+      const draftRows = includeDrafts
+        ? (allPosts as any[])
+            .filter((p) => p.status !== "published")
+            .slice(0, Math.max(0, limit - postRows.length))
+            .map((post) => ({
+              id: post.id,
+              url: `/blog/${post.slug}`,
+              type: "blog_post_non_published" as const,
+              slug: post.slug,
+              title: post.title,
+              category: post.category || null,
+              targetTag: parseSeoParamsObject(post.seoParams)?.targetTag || null,
+              status: post.status,
+              expectedHttpStatus: 404,
+              metaTitleOk: !!String(post.metaTitle || "").trim(),
+              metaDescriptionOk: !!String(post.metaDescription || "").trim(),
+              canonicalOk: !!String(post.canonicalPath || "").trim(),
+              coverImageOk: !!String(post.coverImage || "").trim(),
+              coverImageAltOk: !!String((post as any).coverImageAlt || "").trim(),
+              schemaStatus: "unknown" as const,
+              ogStatus: "unknown" as const,
+              scoreFinal: null,
+              noindexStatus: "unknown" as const,
+              publishedAt: post.publishedAt || null,
+              updatedAt: post.updatedAt || null,
+            }))
+        : [];
+
+      let rows = [
+        ...coreRoutes.map((url) => ({
+          url,
+          type: "core_route" as const,
+          expectedHttpStatus: 200,
+          metaTitleOk: null,
+          metaDescriptionOk: null,
+          canonicalOk: null,
+          coverImageOk: null,
+          coverImageAltOk: null,
+          schemaStatus: "unknown" as const,
+          ogStatus: "unknown" as const,
+          noindexStatus: "unknown" as const,
+          actualHttpStatus: null as number | null,
+          source: "site-manifest" as const,
+        })),
+        ...categoryRows.map((row) => ({
+          ...row,
+          expectedHttpStatus: 200,
+          metaTitleOk: null,
+          metaDescriptionOk: null,
+          canonicalOk: null,
+          coverImageOk: null,
+          coverImageAltOk: null,
+          schemaStatus: "unknown" as const,
+          ogStatus: "unknown" as const,
+          noindexStatus: "unknown" as const,
+          actualHttpStatus: null as number | null,
+          source: "category-manifest" as const,
+        })),
+        ...postRows.map((row) => ({ ...row, source: "blog-db" as const })),
+        ...draftRows.map((row) => ({ ...row, source: "blog-db" as const })),
+      ];
+
+      const redirectCount = Object.keys(redirects || {}).filter((k) => String(k || "").trim()).length;
+      const tombstoneCount = Array.isArray(deletedSlugs)
+        ? deletedSlugs.filter((entry) => {
+            const slug = typeof entry === "string" ? entry : entry?.slug;
+            return !!String(slug || "").trim();
+          }).length
+        : 0;
+
+      const knownRows = rows.filter((r: any) => r.metaTitleOk !== null);
+      const summary = {
+        totalRows: rows.length,
+        coreRoutes: rows.filter((r: any) => r.type === "core_route").length,
+        blogCategories: rows.filter((r: any) => r.type === "blog_category").length,
+        publishedBlogPosts: rows.filter((r: any) => r.type === "blog_post").length,
+        nonPublishedBlogPosts: rows.filter((r: any) => r.type === "blog_post_non_published").length,
+        knownCoverageRows: knownRows.length,
+        metaTitleCoveragePct: knownRows.length ? Math.round((knownRows.filter((r: any) => r.metaTitleOk).length / knownRows.length) * 100) : null,
+        metaDescriptionCoveragePct: knownRows.length ? Math.round((knownRows.filter((r: any) => r.metaDescriptionOk).length / knownRows.length) * 100) : null,
+        canonicalCoveragePct: knownRows.length ? Math.round((knownRows.filter((r: any) => r.canonicalOk).length / knownRows.length) * 100) : null,
+        coverImageCoveragePct: knownRows.length ? Math.round((knownRows.filter((r: any) => r.coverImageOk).length / knownRows.length) * 100) : null,
+        coverImageAltCoveragePct: knownRows.length ? Math.round((knownRows.filter((r: any) => r.coverImageAltOk).length / knownRows.length) * 100) : null,
+      };
+
+      if (inspect) {
+        const baseUrl = getBaseUrl(req);
+        const inspectableRows = rows
+          .filter((r: any) => typeof r?.url === "string" && r.url.startsWith("/"))
+          .slice(0, inspectLimit);
+
+        let browser: any = null;
+        try {
+          browser = await chromium.launch({ args: ["--no-sandbox", "--disable-setuid-sandbox"] });
+          const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+          const inspectionMap = new Map<string, any>();
+
+          for (const row of inspectableRows as any[]) {
+            const fullUrl = `${baseUrl}${row.url}`;
+            try {
+              const response = await page.goto(fullUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
+              try { await page.waitForLoadState("networkidle", { timeout: 5000 }); } catch {}
+              const status = response?.status?.() ?? null;
+              const headers = typeof response?.headers === "function" ? response.headers() : {};
+              const xRobots = String(headers?.["x-robots-tag"] || "").toLowerCase();
+              const inspected = await page.evaluate(() => {
+                const meta = (name: string) => document.querySelector(`meta[name="${name}"]`)?.getAttribute("content") || "";
+                const metaProp = (prop: string) => document.querySelector(`meta[property="${prop}"]`)?.getAttribute("content") || "";
+                const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute("href") || "";
+                const schemaScripts = Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
+                  .map((el) => el.textContent || "")
+                  .filter(Boolean);
+                const robotsMeta = meta("robots").toLowerCase();
+                return {
+                  title: (document.title || "").trim(),
+                  metaDescription: meta("description").trim(),
+                  canonical: canonical.trim(),
+                  ogTitle: metaProp("og:title").trim(),
+                  ogDescription: metaProp("og:description").trim(),
+                  ogImage: metaProp("og:image").trim(),
+                  robotsMeta,
+                  hasSchema: schemaScripts.length > 0,
+                };
+              });
+
+              const noindex = xRobots.includes("noindex") || inspected.robotsMeta.includes("noindex");
+              inspectionMap.set(row.url, {
+                actualHttpStatus: status,
+                metaTitleOk: inspected.title.length > 0,
+                metaDescriptionOk: inspected.metaDescription.length > 0,
+                canonicalOk: inspected.canonical.length > 0,
+                schemaStatus: inspected.hasSchema ? "present" : "missing",
+                ogStatus: (inspected.ogTitle || inspected.ogDescription || inspected.ogImage) ? "present" : "missing",
+                noindexStatus: noindex ? "noindex" : "indexable",
+              });
+            } catch (err) {
+              inspectionMap.set(row.url, {
+                actualHttpStatus: null,
+                schemaStatus: "error",
+                ogStatus: "error",
+                noindexStatus: "error",
+              });
+              console.error("SEO Indexation inspect error:", { url: fullUrl, err });
+            }
+          }
+
+          rows = rows.map((row: any) => {
+            const inspected = inspectionMap.get(row.url);
+            return inspected ? { ...row, ...inspected } : row;
+          });
+        } catch (err) {
+          console.error("SEO Indexation render inspection bootstrap error:", err);
+        } finally {
+          if (browser) {
+            try { await browser.close(); } catch {}
+          }
+        }
+      }
+
+      const publishedIndexRows = rows.filter((r: any) => r.type === "blog_post");
+      const inspectedRows = rows.filter((r: any) =>
+        r.actualHttpStatus !== null ||
+        r.schemaStatus !== "unknown" ||
+        r.ogStatus !== "unknown" ||
+        r.noindexStatus !== "unknown"
+      );
+      const inspectedExpected200Rows = inspectedRows.filter((r: any) => Number(r.expectedHttpStatus) === 200);
+      const httpMismatchCount = inspectedRows.filter((r: any) =>
+        typeof r.actualHttpStatus === "number" &&
+        typeof r.expectedHttpStatus === "number" &&
+        r.actualHttpStatus !== r.expectedHttpStatus
+      ).length;
+      const schemaMissingCount = inspectedExpected200Rows.filter((r: any) => r.schemaStatus === "missing").length;
+      const ogMissingCount = inspectedExpected200Rows.filter((r: any) => r.ogStatus === "missing").length;
+      const unexpectedNoindexCount = inspectedExpected200Rows.filter((r: any) => r.noindexStatus === "noindex").length;
+      const inspectionErrorCount = inspectedRows.filter((r: any) =>
+        r.schemaStatus === "error" || r.ogStatus === "error" || r.noindexStatus === "error"
+      ).length;
+      const inspectedRowsWithActualStatus = inspectedRows.filter((r: any) => typeof r.actualHttpStatus === "number");
+      const httpMatchCount = inspectedRowsWithActualStatus.filter((r: any) => r.actualHttpStatus === r.expectedHttpStatus).length;
+      const inspectedExpected200Count = inspectedExpected200Rows.length;
+
+      const clampPct = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
+      const weightedPct = (items: Array<{ value: number | boolean | null; weight: number }>) => {
+        const totalWeight = items.reduce((sum, item) => sum + item.weight, 0);
+        if (totalWeight <= 0) return null;
+        const weighted = items.reduce((sum, item) => {
+          const pct =
+            typeof item.value === "boolean"
+              ? (item.value ? 100 : 0)
+              : typeof item.value === "number"
+                ? item.value
+                : 0;
+          return sum + pct * item.weight;
+        }, 0);
+        return clampPct(weighted / totalWeight);
+      };
+
+      const scores = {
+        inventoryBase: weightedPct([
+          { value: !!publicBaseUrl, weight: 20 },
+          { value: robotsExists, weight: 10 },
+          { value: robotsHasSitemapDirective, weight: 10 },
+          { value: !robotsDisallowsAll, weight: 10 },
+          { value: summary.metaTitleCoveragePct, weight: 10 },
+          { value: summary.metaDescriptionCoveragePct, weight: 10 },
+          { value: summary.canonicalCoveragePct, weight: 15 },
+          { value: summary.coverImageCoveragePct, weight: 5 },
+          { value: summary.coverImageAltCoveragePct, weight: 10 },
+        ]),
+        renderInspection: inspect
+          ? weightedPct([
+              {
+                value: inspectedRowsWithActualStatus.length
+                  ? (httpMatchCount / inspectedRowsWithActualStatus.length) * 100
+                  : null,
+                weight: 40,
+              },
+              {
+                value: inspectedExpected200Count
+                  ? ((inspectedExpected200Rows.filter((r: any) => r.schemaStatus === "present").length / inspectedExpected200Count) * 100)
+                  : null,
+                weight: 20,
+              },
+              {
+                value: inspectedExpected200Count
+                  ? ((inspectedExpected200Rows.filter((r: any) => r.ogStatus === "present").length / inspectedExpected200Count) * 100)
+                  : null,
+                weight: 20,
+              },
+              {
+                value: inspectedExpected200Count
+                  ? ((inspectedExpected200Rows.filter((r: any) => r.noindexStatus === "indexable").length / inspectedExpected200Count) * 100)
+                  : null,
+                weight: 20,
+              },
+            ])
+          : null,
+      };
+      const structureScore =
+        typeof scores.inventoryBase === "number" && typeof scores.renderInspection === "number"
+          ? clampPct(scores.inventoryBase * 0.6 + scores.renderInspection * 0.4)
+          : scores.inventoryBase;
+
+      const actionGroups = [
+        {
+          code: "indexation_base_url_missing",
+          domain: "site" as const,
+          severity: publicBaseUrl ? "low" : "high",
+          count: publicBaseUrl ? 0 : 1,
+          label: "Canonical base URL",
+          message: publicBaseUrl
+            ? "PUBLIC_BASE_URL / SITE_URL configurado."
+            : "PUBLIC_BASE_URL / SITE_URL ausente (canonicals/URLs absolutas de produção podem ficar incorretos).",
+          actionHref: "/admin/seo/indexacao",
+          actionLabel: "Ver Ambiente SEO",
+        },
+        {
+          code: "indexation_robots_sitemap",
+          domain: "site" as const,
+          severity: (!robotsExists || !robotsHasSitemapDirective || robotsDisallowsAll) ? "high" : "low",
+          count: (!robotsExists ? 1 : 0) + (!robotsHasSitemapDirective ? 1 : 0) + (robotsDisallowsAll ? 1 : 0),
+          label: "Robots / Sitemap",
+          message: !robotsExists
+            ? "robots.txt ausente."
+            : robotsDisallowsAll
+              ? "robots.txt parece bloquear indexação (Disallow: /)."
+              : !robotsHasSitemapDirective
+                ? "robots.txt sem diretiva Sitemap."
+                : "robots.txt e Sitemap parecem consistentes.",
+          actionHref: "/admin/seo/indexacao",
+          actionLabel: "Ver Infra de Indexação",
+        },
+        {
+          code: "indexation_posts_missing_meta_title",
+          domain: "blog" as const,
+          severity: publishedIndexRows.filter((r: any) => r.metaTitleOk === false).length > 0 ? "medium" : "low",
+          count: publishedIndexRows.filter((r: any) => r.metaTitleOk === false).length,
+          label: "Posts sem Meta Title",
+          message: `${publishedIndexRows.filter((r: any) => r.metaTitleOk === false).length} posts publicados sem Meta Title.`,
+          actionHref: "/admin/seo/blog?status=published&issueField=metaTitle",
+          actionLabel: "Abrir SEO do Blog",
+        },
+        {
+          code: "indexation_posts_missing_meta_description",
+          domain: "blog" as const,
+          severity: publishedIndexRows.filter((r: any) => r.metaDescriptionOk === false).length > 0 ? "medium" : "low",
+          count: publishedIndexRows.filter((r: any) => r.metaDescriptionOk === false).length,
+          label: "Posts sem Meta Description",
+          message: `${publishedIndexRows.filter((r: any) => r.metaDescriptionOk === false).length} posts publicados sem Meta Description.`,
+          actionHref: "/admin/seo/blog?status=published&issueField=metaDescription",
+          actionLabel: "Abrir SEO do Blog",
+        },
+        {
+          code: "indexation_posts_missing_canonical",
+          domain: "blog" as const,
+          severity: publishedIndexRows.filter((r: any) => r.canonicalOk === false).length > 0 ? "medium" : "low",
+          count: publishedIndexRows.filter((r: any) => r.canonicalOk === false).length,
+          label: "Posts sem Canonical",
+          message: `${publishedIndexRows.filter((r: any) => r.canonicalOk === false).length} posts publicados sem canonicalPath salvo.`,
+          actionHref: "/admin/seo/blog?status=published&issueField=canonicalPath",
+          actionLabel: "Abrir SEO do Blog",
+        },
+        {
+          code: "indexation_posts_missing_cover_alt",
+          domain: "blog" as const,
+          severity: publishedIndexRows.filter((r: any) => r.coverImageAltOk === false).length > 0 ? "medium" : "low",
+          count: publishedIndexRows.filter((r: any) => r.coverImageAltOk === false).length,
+          label: "Posts sem ALT de capa",
+          message: `${publishedIndexRows.filter((r: any) => r.coverImageAltOk === false).length} posts publicados sem ALT da imagem de capa.`,
+          actionHref: "/admin/seo/blog?status=published&issueField=coverImageAlt",
+          actionLabel: "Abrir SEO do Blog",
+        },
+        {
+          code: "indexation_redirects_tombstones",
+          domain: "site" as const,
+          severity: (redirectCount + tombstoneCount) > 0 ? "low" : "low",
+          count: redirectCount + tombstoneCount,
+          label: "301 / 410 cadastrados",
+          message: `301: ${redirectCount} · 410: ${tombstoneCount}`,
+          actionHref: "/admin/seo/redirecionamentos",
+          actionLabel: "Gerenciar 301/410",
+        },
+        {
+          code: "indexation_http_status_mismatch",
+          domain: "site" as const,
+          severity: httpMismatchCount > 0 ? "high" : "low",
+          count: httpMismatchCount,
+          label: "HTTP divergente (inspeção)",
+          message: inspect
+            ? `${httpMismatchCount} URLs inspecionadas com status HTTP diferente do esperado.`
+            : "Ative a inspeção renderizada para validar status HTTP real.",
+          actionHref: inspect
+            ? "/admin/seo/indexacao?inspect=true&inspectIssue=httpMismatch"
+            : "/admin/seo/indexacao?inspect=true",
+          actionLabel: inspect ? "Ver divergências" : "Ativar inspeção",
+        },
+        {
+          code: "indexation_render_schema_missing",
+          domain: "site" as const,
+          severity: schemaMissingCount > 0 ? "medium" : "low",
+          count: schemaMissingCount,
+          label: "Schema ausente (render)",
+          message: inspect
+            ? `${schemaMissingCount} URLs indexáveis sem schema renderizado.`
+            : "Ative a inspeção renderizada para validar schema por URL.",
+          actionHref: inspect
+            ? "/admin/seo/indexacao?inspect=true&inspectIssue=schemaMissing"
+            : "/admin/seo/indexacao?inspect=true",
+          actionLabel: inspect ? "Ver URLs sem schema" : "Ativar inspeção",
+        },
+        {
+          code: "indexation_render_og_missing",
+          domain: "site" as const,
+          severity: ogMissingCount > 0 ? "medium" : "low",
+          count: ogMissingCount,
+          label: "Open Graph ausente (render)",
+          message: inspect
+            ? `${ogMissingCount} URLs indexáveis sem OG renderizado.`
+            : "Ative a inspeção renderizada para validar OG por URL.",
+          actionHref: inspect
+            ? "/admin/seo/indexacao?inspect=true&inspectIssue=ogMissing"
+            : "/admin/seo/indexacao?inspect=true",
+          actionLabel: inspect ? "Ver URLs sem OG" : "Ativar inspeção",
+        },
+        {
+          code: "indexation_unexpected_noindex",
+          domain: "site" as const,
+          severity: unexpectedNoindexCount > 0 ? "high" : "low",
+          count: unexpectedNoindexCount,
+          label: "Noindex inesperado (render)",
+          message: inspect
+            ? `${unexpectedNoindexCount} URLs com status esperado 200 retornaram noindex.`
+            : "Ative a inspeção renderizada para validar noindex por URL.",
+          actionHref: inspect
+            ? "/admin/seo/indexacao?inspect=true&inspectIssue=unexpectedNoindex"
+            : "/admin/seo/indexacao?inspect=true",
+          actionLabel: inspect ? "Ver URLs com noindex" : "Ativar inspeção",
+        },
+        {
+          code: "indexation_render_inspection_errors",
+          domain: "site" as const,
+          severity: inspectionErrorCount > 0 ? "medium" : "low",
+          count: inspectionErrorCount,
+          label: "Falhas na inspeção renderizada",
+          message: inspect
+            ? `${inspectionErrorCount} URLs falharam na inspeção renderizada.`
+            : "Sem inspeção renderizada ativa nesta consulta.",
+          actionHref: inspect
+            ? "/admin/seo/indexacao?inspect=true&inspectIssue=inspectionError"
+            : "/admin/seo/indexacao?inspect=true",
+          actionLabel: inspect ? "Ver falhas" : "Ativar inspeção",
+        },
+      ];
+
+      const groupedActionGroups = Array.from(
+        actionGroups.reduce((acc, item) => {
+          const current = acc.get(item.domain) || { domain: item.domain, totalCount: 0, high: 0, medium: 0, low: 0, items: [] as any[] };
+          current.totalCount += item.count;
+          current[item.severity] += item.count > 0 ? 1 : 0;
+          current.items.push(item);
+          acc.set(item.domain, current);
+          return acc;
+        }, new Map<string, any>()).values()
+      ).map((g: any) => ({
+        ...g,
+        items: g.items.sort((a: any, b: any) => b.count - a.count),
+      }));
+
+      res.json({
+        generatedAt: new Date().toISOString(),
+        capabilities: {
+          renderInspection: inspect,
+          realHttpStatusForBlogSlugHtml: true,
+          note: inspect
+            ? `Inspeção renderizada ativa (amostra até ${inspectLimit} URLs).`
+            : "MVP usa manifesto + banco. Ative a inspeção renderizada para preencher schema/OG/noindex por URL.",
+        },
+        infra: {
+          publicBaseUrl: publicBaseUrl || null,
+          canonicalBaseUrlConfigured: !!publicBaseUrl,
+          robots: {
+            exists: robotsExists,
+            hasSitemapDirective: robotsHasSitemapDirective,
+            disallowAll: robotsDisallowsAll,
+          },
+          sitemap: {
+            dynamicRoute: "/sitemap.xml",
+            estimatedUrlCount: 3 + BLOG_CATEGORIES.length + publishedPosts.length,
+          },
+          redirects: {
+            redirects301Count: redirectCount,
+            tombstones410Count: tombstoneCount,
+          },
+        },
+        summary,
+        scores: {
+          structureSeo: structureScore,
+          inventoryBase: scores.inventoryBase,
+          renderInspection: scores.renderInspection,
+        },
+        inspectionSummary: {
+          enabled: inspect,
+          inspectedRows: inspectedRows.length,
+          inspectedRowsWithActualStatus: inspectedRowsWithActualStatus.length,
+          httpMatchCount,
+          httpMismatchCount,
+          schemaMissingCount,
+          ogMissingCount,
+          unexpectedNoindexCount,
+          inspectionErrorCount,
+        },
+        actionGroups,
+        groupedActionGroups,
+        rows,
+      });
+    } catch (error) {
+      console.error("SEO Indexation Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao carregar visão de indexação SEO." });
+    }
+  });
+
+  // SEO Redirects / Tombstones (MVP) - backed by system settings used by public blog routes
+  app.get("/api/admin/seo/redirecionamentos", requireAdmin, async (req, res) => {
+    try {
+      const [redirectsRaw, deletedSlugsRaw] = await Promise.all([
+        storage.getSystemSetting("blog_slug_redirects"),
+        storage.getSystemSetting("blog_deleted_slugs"),
+      ]);
+
+      const redirectMap = parseJsonValue<Record<string, string>>(redirectsRaw, {});
+      const deletedSlugs = parseJsonValue<any[]>(deletedSlugsRaw, []);
+
+      const redirects = Object.entries(redirectMap || {})
+        .map(([fromSlug, to]) => ({
+          fromSlug: String(fromSlug || "").trim(),
+          to: String(to || "").trim(),
+        }))
+        .filter((r) => r.fromSlug && r.to)
+        .sort((a, b) => a.fromSlug.localeCompare(b.fromSlug, "pt-BR"));
+
+      const tombstones = (Array.isArray(deletedSlugs) ? deletedSlugs : [])
+        .map((entry) => {
+          if (typeof entry === "string") {
+            return { slug: entry.trim(), deletedAt: null };
+          }
+          return {
+            slug: String(entry?.slug || "").trim(),
+            deletedAt: entry?.deletedAt ? String(entry.deletedAt) : null,
+          };
+        })
+        .filter((t) => t.slug)
+        .sort((a, b) => a.slug.localeCompare(b.slug, "pt-BR"));
+
+      res.json({
+        summary: {
+          redirects301Count: redirects.length,
+          tombstones410Count: tombstones.length,
+        },
+        redirects,
+        tombstones,
+      });
+    } catch (error) {
+      console.error("SEO Redirects List Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao carregar redirecionamentos." });
+    }
+  });
+
+  app.post("/api/admin/seo/redirecionamentos/301", requireAdmin, async (req, res) => {
+    try {
+      const rawFrom = String(req.body?.fromSlug || "").trim();
+      const rawTo = String(req.body?.to || "").trim();
+
+      const normalizeSlug = (value: string) => value.replace(/^\/+/, "").replace(/^blog\//i, "").replace(/\/+$/, "").trim();
+      const fromSlug = normalizeSlug(rawFrom);
+      const toValue = rawTo.startsWith("http://") || rawTo.startsWith("https://")
+        ? rawTo
+        : rawTo.startsWith("/")
+          ? rawTo
+          : `/blog/${normalizeSlug(rawTo)}`;
+
+      if (!fromSlug) return res.status(400).json({ ok: false, message: "Slug de origem é obrigatório." });
+      if (!toValue) return res.status(400).json({ ok: false, message: "Destino é obrigatório." });
+      if (toValue === `/blog/${fromSlug}` || toValue === fromSlug) {
+        return res.status(400).json({ ok: false, message: "Redirecionamento circular não é permitido." });
+      }
+
+      const currentRedirects = parseJsonValue<Record<string, string>>(await storage.getSystemSetting("blog_slug_redirects"), {});
+      const nextRedirects = { ...(currentRedirects || {}), [fromSlug]: toValue };
+      await storage.setSystemSetting("blog_slug_redirects", nextRedirects);
+
+      // If a redirect is created, remove the same slug from tombstones to avoid conflicting 410.
+      const currentDeleted = parseJsonValue<any[]>(await storage.getSystemSetting("blog_deleted_slugs"), []);
+      if (Array.isArray(currentDeleted)) {
+        const nextDeleted = currentDeleted.filter((entry) => {
+          const slug = typeof entry === "string" ? entry : entry?.slug;
+          return slug !== fromSlug;
+        });
+        if (nextDeleted.length !== currentDeleted.length) {
+          await storage.setSystemSetting("blog_deleted_slugs", nextDeleted);
+        }
+      }
+
+      res.json({ ok: true, message: "Redirecionamento 301 salvo com sucesso." });
+    } catch (error) {
+      console.error("SEO Redirects Upsert Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao salvar redirecionamento 301." });
+    }
+  });
+
+  app.delete("/api/admin/seo/redirecionamentos/301/:slug", requireAdmin, async (req, res) => {
+    try {
+      const slug = String(req.params.slug || "").trim();
+      if (!slug) return res.status(400).json({ ok: false, message: "Slug inválido." });
+
+      const currentRedirects = parseJsonValue<Record<string, string>>(await storage.getSystemSetting("blog_slug_redirects"), {});
+      const nextRedirects = { ...(currentRedirects || {}) };
+      delete nextRedirects[slug];
+      await storage.setSystemSetting("blog_slug_redirects", nextRedirects);
+
+      res.json({ ok: true, message: "Redirecionamento 301 removido." });
+    } catch (error) {
+      console.error("SEO Redirect Delete Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao remover redirecionamento 301." });
+    }
+  });
+
+  app.post("/api/admin/seo/redirecionamentos/410", requireAdmin, async (req, res) => {
+    try {
+      const rawSlug = String(req.body?.slug || "").trim();
+      const slug = rawSlug.replace(/^\/+/, "").replace(/^blog\//i, "").replace(/\/+$/, "").trim();
+      if (!slug) return res.status(400).json({ ok: false, message: "Slug é obrigatório." });
+
+      const currentDeleted = parseJsonValue<any[]>(await storage.getSystemSetting("blog_deleted_slugs"), []);
+      const normalized = Array.isArray(currentDeleted) ? currentDeleted : [];
+      const nextDeleted = [
+        ...normalized.filter((entry) => {
+          const s = typeof entry === "string" ? entry : entry?.slug;
+          return s !== slug;
+        }),
+        { slug, deletedAt: new Date().toISOString() },
+      ].slice(-1000);
+      await storage.setSystemSetting("blog_deleted_slugs", nextDeleted);
+
+      // Remove conflicting redirect for the same slug.
+      const currentRedirects = parseJsonValue<Record<string, string>>(await storage.getSystemSetting("blog_slug_redirects"), {});
+      if (currentRedirects && currentRedirects[slug]) {
+        const nextRedirects = { ...currentRedirects };
+        delete nextRedirects[slug];
+        await storage.setSystemSetting("blog_slug_redirects", nextRedirects);
+      }
+
+      res.json({ ok: true, message: "Tombstone 410 salvo com sucesso." });
+    } catch (error) {
+      console.error("SEO Tombstone Upsert Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao salvar tombstone 410." });
+    }
+  });
+
+  app.delete("/api/admin/seo/redirecionamentos/410/:slug", requireAdmin, async (req, res) => {
+    try {
+      const slug = String(req.params.slug || "").trim();
+      if (!slug) return res.status(400).json({ ok: false, message: "Slug inválido." });
+
+      const currentDeleted = parseJsonValue<any[]>(await storage.getSystemSetting("blog_deleted_slugs"), []);
+      const normalized = Array.isArray(currentDeleted) ? currentDeleted : [];
+      const nextDeleted = normalized.filter((entry) => {
+        const s = typeof entry === "string" ? entry : entry?.slug;
+        return s !== slug;
+      });
+      await storage.setSystemSetting("blog_deleted_slugs", nextDeleted);
+
+      res.json({ ok: true, message: "Tombstone 410 removido." });
+    } catch (error) {
+      console.error("SEO Tombstone Delete Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao remover tombstone 410." });
     }
   });
 
@@ -1129,6 +2485,65 @@ export async function registerRoutes(
     res.json(withPostQuality(updated));
   });
 
+  app.post("/api/admin/blog/posts/bulk-delete", requireAdmin, async (req, res) => {
+    try {
+      const parsed = z.object({
+        ids: z.array(z.number().int().positive()).min(1).max(500),
+      }).safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ ok: false, message: "Lista de IDs inválida" });
+      }
+
+      const ids = Array.from(new Set(parsed.data.ids));
+      const deletedIds: number[] = [];
+      const notFoundIds: number[] = [];
+      const failed: Array<{ id: number; message: string }> = [];
+
+      let currentDeleted = parseJsonValue<any[]>(await storage.getSystemSetting("blog_deleted_slugs"), []);
+      let deletedTombstones = Array.isArray(currentDeleted) ? currentDeleted : [];
+
+      for (const id of ids) {
+        try {
+          const existing = await storage.getBlogPost(id);
+          if (!existing) {
+            notFoundIds.push(id);
+            continue;
+          }
+
+          await storage.deleteBlogPost(id);
+          deletedIds.push(id);
+
+          if (existing.slug) {
+            deletedTombstones = [
+              ...deletedTombstones.filter((entry) => {
+                const s = typeof entry === "string" ? entry : entry?.slug;
+                return s !== existing.slug;
+              }),
+              { slug: existing.slug, deletedAt: new Date().toISOString() },
+            ].slice(-1000);
+          }
+        } catch (err: any) {
+          failed.push({ id, message: err?.message || "Falha ao excluir" });
+        }
+      }
+
+      if (deletedIds.length > 0) {
+        await storage.setSystemSetting("blog_deleted_slugs", deletedTombstones);
+      }
+
+      return res.json({
+        ok: failed.length === 0,
+        message: `Exclusão em massa concluída. Excluídos: ${deletedIds.length}.`,
+        deletedIds,
+        notFoundIds,
+        failed,
+      });
+    } catch (error) {
+      console.error("Bulk Delete Posts Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao excluir posts em massa" });
+    }
+  });
+
   app.delete("/api/admin/blog/posts/:id", requireAdmin, async (req, res) => {
     const id = parseInt(String(req.params.id));
     if (isNaN(id)) return res.status(400).json({ ok: false, message: "ID inválido" });
@@ -1406,117 +2821,6 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Fix Image Error:", error);
       return res.status(500).json({ ok: false, message: "Erro ao gerar nova imagem para o post." });
-    }
-  });
-
-  app.post("/api/admin/blog/suggest", requireAdmin, async (req, res) => {
-    try {
-      const { category, context } = req.body;
-      if (!category) {
-        return res.status(400).json({ ok: false, message: "Categoria é obrigatória" });
-      }
-
-      // Fetch recent posts to avoid repetition
-      const recentPosts = await storage.listBlogPosts({ limit: 50 });
-      const recentTitles = recentPosts.map(p => p.title);
-
-      const topic = await suggestTopic(category, context, recentTitles);
-      
-      res.json({ ok: true, topic });
-    } catch (error) {
-      console.error("Suggest Topic Error:", error);
-      res.status(500).json({ ok: false, message: "Erro ao sugerir tópico" });
-    }
-  });
-
-  app.post("/api/admin/blog/generate", requireAdmin, async (req, res) => {
-    try {
-      const { topic, category, targetService, targetTag, sources } = req.body;
-      
-      if (!topic || !category) {
-        return res.status(400).json({ ok: false, message: "Tópico e Categoria são obrigatórios" });
-      }
-
-      const normalizedCategory = normalizeBlogCategoryValue(category);
-
-      // Fetch existing posts for internal linking
-      const existingPosts = await storage.getAllBlogPostSlugs();
-
-      // 1. Generate Content
-      const generated = await generateBlogPost({
-        topic,
-        category: normalizedCategory,
-        targetTag,
-        ctaContext: targetService, // Map targetService to ctaContext
-        sources: sources || [],
-        existingPosts: existingPosts.map(p => p.slug),
-        existingPostCatalog: existingPosts
-      });
-
-      // 2. Validate SEO (Just for status determination)
-      const validation = validateSeo({
-        ...generated,
-        internalLinks: generated.relatedSlugs // Validate with the generated links
-      });
-      const status = validation.isValid ? "draft" : "review"; 
-
-      // 3. Save to DB
-      // Inject IDs and TOC
-      const processedContent = injectIdsInContent(generated.content);
-      const toc = generateToc(processedContent);
-
-      // Pick author from configured pool (fallback to defaults)
-      let authorPick = { name: "IA Assistant", role: "Autor", bio: "" };
-      try {
-        const configuredAuthors = await storage.getSystemSetting("blog_authors");
-        const pool: Array<{ name: string; role?: string; bio?: string }> = Array.isArray(configuredAuthors) && configuredAuthors.length > 0 
-          ? configuredAuthors 
-          : AUTHORS;
-        if (Array.isArray(pool) && pool.length > 0) {
-          const hash = (s: string) => {
-            let h = 0;
-            for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-            return h >>> 0;
-          };
-          const base = generated.slug || generated.title || String(Date.now());
-          const idx = hash(base) % pool.length;
-          const a = pool[idx];
-          authorPick = { name: a.name, role: a.role || authorPick.role, bio: a.bio || "" };
-        }
-      } catch {}
-
-      const derivedExcerpt = deriveExcerptFromHtml(processedContent, generated.metaDescription || "");
-      const estimatedReadingTime = estimateReadingTimeFromHtml(processedContent);
-
-      const newPost = await storage.createBlogPost({
-        ...generated,
-        content: processedContent,
-        category: normalizedCategory,
-        coverImageAlt: String((generated as any).coverImageAlt || generated.unsplashResult?.alt || generated.title || "").trim() || null,
-        author: authorPick.name, 
-        authorRole: authorPick.role,
-        authorBio: authorPick.bio,
-        excerpt: (generated.excerpt && String(generated.excerpt).trim()) || derivedExcerpt || generated.metaDescription || "",
-        status: status,
-        toc: toc,
-        internalLinks: generated.relatedSlugs || [],
-        readingTime: estimatedReadingTime,
-        canonicalPath: generated.canonicalPath || `/blog/${generated.slug}`,
-        seoParams: {
-          // Removed generated.seoParams (not part of GeneratedPost). We attach validation & image audit below.
-          validationErrors: validation.errors,
-          imageBrief: generated.imageBrief, // Audit: Why this image?
-          imageResult: generated.unsplashResult // Audit: Provider info
-        }
-      });
-
-      res.json({
-        ok: true,
-        post: withPostQuality(newPost)
-      });
-    } catch (error) {
-      console.error("Generate Post Error:", error);
-      res.status(500).json({ ok: false, message: "Erro ao gerar post" });
     }
   });
 
