@@ -1134,7 +1134,25 @@ export async function registerRoutes(
     if (isNaN(id)) return res.status(400).json({ ok: false, message: "ID inválido" });
     
     try {
+      const existing = await storage.getBlogPost(id);
+      if (!existing) return res.status(404).json({ ok: false, message: "Post não encontrado" });
+
       await storage.deleteBlogPost(id);
+
+      // Keep a lightweight tombstone map to return 410 for removed blog posts.
+      if (existing.slug) {
+        const currentDeleted = parseJsonValue<any[]>(await storage.getSystemSetting("blog_deleted_slugs"), []);
+        const normalized = Array.isArray(currentDeleted) ? currentDeleted : [];
+        const nextDeleted = [
+          ...normalized.filter((entry) => {
+            const s = typeof entry === "string" ? entry : entry?.slug;
+            return s !== existing.slug;
+          }),
+          { slug: existing.slug, deletedAt: new Date().toISOString() },
+        ].slice(-1000);
+        await storage.setSystemSetting("blog_deleted_slugs", nextDeleted);
+      }
+
       res.json({ ok: true, message: "Post excluído com sucesso" });
     } catch (error) {
       console.error("Delete Post Error:", error);
@@ -1718,6 +1736,28 @@ export async function registerRoutes(
   app.get("/api/blog/posts/:slug", async (req, res) => {
     try {
       const slug = req.params.slug;
+      const redirectMap = parseJsonValue<Record<string, string>>(await storage.getSystemSetting("blog_slug_redirects"), {});
+      const redirectTarget = typeof redirectMap?.[slug] === "string" ? String(redirectMap[slug]).trim() : "";
+      if (redirectTarget) {
+        return res.status(301).json({
+          message: "Post movido permanentemente",
+          redirectTo: redirectTarget,
+          statusCode: 301,
+        });
+      }
+
+      const deletedSlugs = parseJsonValue<any[]>(await storage.getSystemSetting("blog_deleted_slugs"), []);
+      const isDeleted = Array.isArray(deletedSlugs) && deletedSlugs.some((entry) => {
+        const s = typeof entry === "string" ? entry : entry?.slug;
+        return s === slug;
+      });
+      if (isDeleted) {
+        return res.status(410).json({
+          message: "Este artigo foi removido permanentemente.",
+          statusCode: 410,
+        });
+      }
+
       const post = await storage.getBlogPostBySlug(slug);
       
       if (!post || post.status !== 'published') {

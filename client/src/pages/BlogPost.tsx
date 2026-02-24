@@ -1,5 +1,5 @@
 import React from "react";
-import { Link, useRoute } from "wouter";
+import { useLocation, useRoute } from "wouter";
 import { Helmet } from "react-helmet-async";
 import { useQuery } from "@tanstack/react-query";
 import { BaseLayout } from "@/layouts/BaseLayout";
@@ -14,12 +14,42 @@ import { BlogPostPreview } from "@/components/blog/BlogPostPreview";
 
 export default function BlogPost() {
   const [match, params] = useRoute("/blog/:slug");
+  const [, setLocation] = useLocation();
   const slug = match ? params.slug : "";
 
-  const { data: post, isLoading } = useQuery<BlogPostType & { relatedPostsData?: BlogPostType[] }>({ 
+  const { data, isLoading } = useQuery<
+    | { kind: "post"; post: BlogPostType & { relatedPostsData?: BlogPostType[] } }
+    | { kind: "redirect"; redirectTo: string; statusCode: 301; message?: string }
+    | { kind: "gone"; statusCode: 410; message?: string }
+    | { kind: "not-found"; statusCode: 404; message?: string }
+  >({ 
     queryKey: [`/api/blog/posts/${slug}`],
-    enabled: !!slug
+    enabled: !!slug,
+    queryFn: async () => {
+      const res = await fetch(`/api/blog/posts/${slug}`);
+      if (res.ok) {
+        return { kind: "post", post: await res.json() } as const;
+      }
+      let body: any = null;
+      try { body = await res.json(); } catch { body = null; }
+      if (res.status === 301 && body?.redirectTo) {
+        return { kind: "redirect", redirectTo: body.redirectTo, statusCode: 301, message: body?.message } as const;
+      }
+      if (res.status === 410) {
+        return { kind: "gone", statusCode: 410, message: body?.message } as const;
+      }
+      if (res.status === 404) {
+        return { kind: "not-found", statusCode: 404, message: body?.message } as const;
+      }
+      throw new Error(body?.message || "Erro ao carregar post");
+    }
   });
+
+  React.useEffect(() => {
+    if (data?.kind === "redirect" && data.redirectTo) {
+      setLocation(data.redirectTo);
+    }
+  }, [data, setLocation]);
 
   if (isLoading) {
     return (
@@ -31,9 +61,41 @@ export default function BlogPost() {
     );
   }
 
-  if (!post) {
+  if (!data) {
     return <NotFound />;
   }
+
+  if (data.kind === "gone") {
+    return (
+      <NotFound
+        statusCode={410}
+        title="Artigo removido"
+        description={data.message || "Este artigo foi removido permanentemente."}
+      />
+    );
+  }
+
+  if (data.kind === "not-found") {
+    return (
+      <NotFound
+        statusCode={404}
+        title="Artigo não encontrado"
+        description="Esse conteúdo não existe ou não está publicado no momento."
+      />
+    );
+  }
+
+  if (data.kind === "redirect") {
+    return (
+      <NotFound
+        statusCode={404}
+        title="Redirecionando..."
+        description="Estamos te levando para o conteúdo atualizado."
+      />
+    );
+  }
+
+  const post = data.post;
 
   const jsonLd = {
     "@context": "https://schema.org",
