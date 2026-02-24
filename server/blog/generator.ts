@@ -135,6 +135,57 @@ function pickScoreGuidedTargets(quality: PostQualityLite | null): Array<{
   return targets;
 }
 
+function pickManualScoreGuidedTargets(quality: PostQualityLite | null): Array<{
+  id: string;
+  label: string;
+  score: number;
+  threshold: number;
+  status: "pass" | "warn" | "fail";
+  failedChecks: string[];
+  warnedChecks: string[];
+}> {
+  if (!quality?.fieldScores) return [];
+
+  const manualOrder = [
+    "title",
+    "metaTitle",
+    "metaDescription",
+    "slug",
+    "canonicalPath",
+    "excerpt",
+    "internalLinks",
+    "content",
+    "readability",
+    "coverImageAlt",
+  ];
+
+  const customThresholds: Record<string, number> = {
+    ...SCORE_GUIDED_FIELD_THRESHOLDS,
+    title: 75,
+    coverImageAlt: 70,
+  };
+
+  return manualOrder.map((id) => {
+    const field = quality.fieldScores[id];
+    if (!field) return null;
+    const score = toNormalizedFieldScore(field);
+    const threshold = customThresholds[id] ?? 70;
+    const failedChecks = field.checks.filter((c) => c.status === "fail").map((c) => c.message);
+    const warnedChecks = field.checks.filter((c) => c.status === "warn").map((c) => c.message);
+    const shouldReview = score < threshold || field.status !== "pass";
+    if (!shouldReview) return null;
+    return { id, label: field.label, score, threshold, status: field.status, failedChecks, warnedChecks };
+  }).filter(Boolean) as Array<{
+    id: string;
+    label: string;
+    score: number;
+    threshold: number;
+    status: "pass" | "warn" | "fail";
+    failedChecks: string[];
+    warnedChecks: string[];
+  }>;
+}
+
 export function buildRelatedSlugsFallback(topic: string, existingSlugs: string[] = [], currentSlug?: string): string[] {
   const normalize = (s: string) =>
     String(s || "")
@@ -1162,6 +1213,227 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
     imageSearchTerms: imageBrief?.searchTerms || [],
     imageBrief: imageBrief, // Return the brief
     unsplashResult: imageResult // Mapping to 'unsplashResult' key for compatibility, but content has provider info
+  };
+}
+
+export async function reviewPostByQualityScores(
+  post: BlogPost
+): Promise<{
+  updates: Partial<BlogPost> | null;
+  skipped?: boolean;
+  reason?: string;
+  targetedFields?: string[];
+  qualityBefore?: PostQualityLite | null;
+  qualityAfter?: PostQualityLite | null;
+  error?: string;
+}> {
+  const seo = (() => {
+    try {
+      return typeof post.seoParams === "string" ? JSON.parse(post.seoParams as any) : ((post.seoParams as any) || {});
+    } catch {
+      return {};
+    }
+  })();
+
+  const draftForQuality = {
+    title: post.title || "",
+    slug: post.slug || "",
+    category: post.category || "",
+    content: post.content || "",
+    excerpt: (post as any).excerpt || "",
+    metaTitle: post.metaTitle || "",
+    metaDescription: post.metaDescription || "",
+    canonicalPath: (post as any).canonicalPath || "",
+    coverImage: post.coverImage || "",
+    coverImageAlt: (post as any).coverImageAlt || "",
+    internalLinks: Array.isArray((post as any).internalLinks) ? (post as any).internalLinks : [],
+    seoParams: {
+      ...(seo || {}),
+      targetTag: seo?.targetTag || post.category,
+    },
+  };
+
+  const qualityBefore = await evaluatePostQualityForGeneratedDraft(draftForQuality);
+  const scoreTargets = pickManualScoreGuidedTargets(qualityBefore)
+    .filter((t) => t.id !== "coverImage")
+    .filter((t) => t.id !== "readability" || t.score < 55);
+
+  if (scoreTargets.length === 0) {
+    return {
+      updates: null,
+      skipped: true,
+      reason: "Nenhum campo com score abaixo do limite para revisão guiada.",
+      targetedFields: [],
+      qualityBefore,
+      qualityAfter: qualityBefore,
+    };
+  }
+
+  const existingCatalog = await storage.getAllBlogPostSlugs();
+  const systemPrompt = SYSTEM_PROMPT_TEMPLATE
+    .replace("{{topic}}", post.title)
+    .replace("{{ctaContext}}", "Conteúdo otimizado para conversão.")
+    .replace("{{targetTag}}", seo?.targetTag || post.category || "marketing");
+
+  const buildManualScoreReviewPrompt = (targets: typeof scoreTargets, currentState: any, quality: PostQualityLite | null, passIndex: number) => `
+    Faça uma revisão SEO guiada por score para um post já salvo.
+    OBJETIVO: maximizar a nota final e aproximar os campos-alvo de 100/100 (sem destruir o que já está bom).
+    Esta é a passagem ${passIndex}/2.
+
+    POST ATUAL (BASE):
+    {
+      "title": ${JSON.stringify(currentState.title || "")},
+      "htmlContent": ${JSON.stringify(currentState.content || "")},
+      "excerpt": ${JSON.stringify(currentState.excerpt || "")},
+      "metaTitle": ${JSON.stringify(currentState.metaTitle || "")},
+      "metaDescription": ${JSON.stringify(currentState.metaDescription || "")},
+      "slug": ${JSON.stringify(currentState.slug || "")},
+      "canonicalPath": ${JSON.stringify(currentState.canonicalPath || "")},
+      "coverImageAlt": ${JSON.stringify((currentState as any).coverImageAlt || "")},
+      "relatedSlugs": ${JSON.stringify(Array.isArray(currentState.internalLinks) ? currentState.internalLinks : [])}
+    }
+
+    SCORE ATUAL:
+    - Final: ${quality?.scores?.final ?? "--"}/100
+    - SEO: ${quality?.scores?.seo ?? "--"}/100
+    - Legibilidade: ${quality?.scores?.readability ?? "--"}/100
+    - Termo foco: ${quality?.focusKeyphrase || "(não definido)"}
+
+    TEMA E CONTEXTO:
+    - Categoria: ${post.category}
+    - Tag principal: ${seo?.targetTag || post.category}
+
+    CAMPOS A CORRIGIR (somente estes):
+    ${targets.map((t) => {
+      const problems = [...t.failedChecks.slice(0, 3), ...t.warnedChecks.slice(0, 3)];
+      return `- ${t.label} [${t.id}] score ${t.score}/100 (alvo >= ${t.threshold})
+  ${problems.length ? problems.map((p) => `• ${p}`).join("\n  ") : "• Melhorar aderência ao termo foco e clareza."}`;
+    }).join("\n")}
+
+    POSTS EXISTENTES PARA LINKAGEM INTERNA (slug -> título):
+    ${existingCatalog.length ? existingCatalog.slice(0, 120).map((p) => `- ${p.slug} -> ${p.title}`).join("\n") : "(nenhum)"}
+
+    REGRAS:
+    - Não altere a URL da imagem de capa ("coverImage"). Você PODE corrigir "coverImageAlt".
+    - Preserve o conteúdo bom e o estilo do artigo.
+    - Se "Links Internos" estiver entre os campos-alvo:
+      - ajuste "relatedSlugs" (3 a 6 slugs reais da lista)
+      - e insira links <a href="/blog/..."> no htmlContent, em contexto natural.
+    - Se "coverImageAlt" estiver com nota baixa:
+      - escreva um ALT descritivo, específico e alinhado ao termo foco (sem keyword stuffing).
+    - Reescreva HTML somente se necessário para elevar score (conteúdo/links/legibilidade).
+    - Retorne APENAS JSON com os campos alterados:
+      {
+        "title": "...",           // opcional
+        "htmlContent": "...",     // opcional
+        "excerpt": "...",         // opcional
+        "metaTitle": "...",       // opcional
+        "metaDescription": "...", // opcional
+        "slug": "...",            // opcional
+        "canonicalPath": "...",   // opcional
+        "coverImageAlt": "...",   // opcional
+        "relatedSlugs": []        // opcional
+      }
+  `;
+
+  const applyScoreFixToState = (currentState: any, fixed: any) => {
+    const next = { ...currentState };
+    if (typeof fixed.title === "string" && fixed.title.trim()) next.title = fixed.title;
+    if (typeof fixed.htmlContent === "string" && fixed.htmlContent.length > 50) next.content = fixed.htmlContent;
+    if (typeof fixed.excerpt === "string") next.excerpt = fixed.excerpt;
+    if (typeof fixed.metaTitle === "string") next.metaTitle = fixed.metaTitle;
+    if (typeof fixed.metaDescription === "string") next.metaDescription = fixed.metaDescription;
+    if (typeof fixed.slug === "string" && fixed.slug.trim()) next.slug = fixed.slug;
+    if (typeof fixed.canonicalPath === "string") next.canonicalPath = fixed.canonicalPath;
+    if (typeof fixed.coverImageAlt === "string") next.coverImageAlt = fixed.coverImageAlt;
+    next.internalLinks = sanitizeRelatedSlugs(
+      fixed.relatedSlugs ?? next.internalLinks,
+      existingCatalog.map((p) => p.slug),
+      next.slug,
+      next.metaTitle || next.title
+    );
+    return next;
+  };
+
+  let workingState = { ...draftForQuality };
+  let workingQuality = qualityBefore;
+  let remainingTargets = scoreTargets;
+
+  for (let pass = 1; pass <= 2 && remainingTargets.length > 0; pass++) {
+    const ai = await callAI(systemPrompt, buildManualScoreReviewPrompt(remainingTargets, workingState, workingQuality, pass));
+    if (!ai.content) {
+      return {
+        updates: null,
+        error: ai.error || "IA não retornou resposta para revisão por score.",
+        targetedFields: scoreTargets.map((t) => t.id),
+        qualityBefore,
+        qualityAfter: workingQuality || qualityBefore,
+      };
+    }
+
+    const fixed = parseJson(ai.content);
+    if (!fixed || typeof fixed !== "object") {
+      return {
+        updates: null,
+        error: "Resposta inválida da IA (JSON).",
+        targetedFields: scoreTargets.map((t) => t.id),
+        qualityBefore,
+        qualityAfter: workingQuality || qualityBefore,
+      };
+    }
+
+    workingState = applyScoreFixToState(workingState, fixed);
+    workingQuality = await evaluatePostQualityForGeneratedDraft(workingState);
+    remainingTargets = pickManualScoreGuidedTargets(workingQuality)
+      .filter((t) => !["coverImage"].includes(t.id))
+      .filter((t) => t.id !== "readability" || t.score < 55)
+      .filter((t) => scoreTargets.some((s) => s.id === t.id));
+  }
+
+  if (!workingState) {
+    return {
+      updates: null,
+      error: "Falha na revisão por score.",
+      targetedFields: scoreTargets.map((t) => t.id),
+      qualityBefore,
+      qualityAfter: workingQuality || qualityBefore,
+    };
+  }
+
+  const nextState = workingState;
+  const qualityAfter = workingQuality;
+
+  const updates: Partial<BlogPost> = {};
+  if (nextState.title !== (post.title || "")) updates.title = nextState.title;
+  if (nextState.content !== (post.content || "")) updates.content = nextState.content;
+  if (nextState.excerpt !== ((post as any).excerpt || "")) (updates as any).excerpt = nextState.excerpt;
+  if (nextState.metaTitle !== (post.metaTitle || "")) updates.metaTitle = nextState.metaTitle;
+  if (nextState.metaDescription !== (post.metaDescription || "")) updates.metaDescription = nextState.metaDescription;
+  if (nextState.slug !== (post.slug || "")) updates.slug = nextState.slug;
+  if (nextState.canonicalPath !== (((post as any).canonicalPath) || "")) (updates as any).canonicalPath = nextState.canonicalPath;
+  if (String((nextState as any).coverImageAlt || "") !== String((post as any).coverImageAlt || "")) {
+    (updates as any).coverImageAlt = String((nextState as any).coverImageAlt || "");
+  }
+  if (JSON.stringify(nextState.internalLinks) !== JSON.stringify(Array.isArray((post as any).internalLinks) ? (post as any).internalLinks : [])) {
+    (updates as any).internalLinks = nextState.internalLinks;
+  }
+
+  if (Object.keys(updates).length === 0) {
+    return {
+      updates: null,
+      skipped: true,
+      reason: "IA não sugeriu mudanças úteis nos campos com nota baixa.",
+      targetedFields: scoreTargets.map((t) => t.id),
+      qualityBefore,
+      qualityAfter,
+    };
+  }
+
+  return {
+    updates,
+    targetedFields: scoreTargets.map((t) => t.id),
+    qualityBefore,
+    qualityAfter,
   };
 }
 
