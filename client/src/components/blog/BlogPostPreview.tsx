@@ -82,7 +82,7 @@ export function BlogPostPreview({ post, previewMode = false, relatedPosts = [] }
             <div className="rounded-2xl overflow-hidden mb-12 shadow-lg aspect-video">
               <img 
                 src={post.coverImage || undefined} 
-                alt={post.title} 
+                alt={(post as any).coverImageAlt || post.title} 
                 className="w-full h-full object-cover hover:scale-105 transition-transform duration-700"
               />
             </div>
@@ -185,7 +185,7 @@ export function BlogPostPreview({ post, previewMode = false, relatedPosts = [] }
                      <div className="aspect-video overflow-hidden cursor-pointer relative">
                        <img 
                          src={related.coverImage || undefined} 
-                         alt={related.title}
+                         alt={(related as any).coverImageAlt || related.title}
                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                        />
                        <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center">

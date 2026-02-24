@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { useRoute, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import AdminLayout from "@/layouts/AdminLayout";
@@ -12,10 +12,110 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
 import { BlogPostPreview } from "@/components/blog/BlogPostPreview";
-import { Loader2, Save, ArrowLeft, CheckCircle, AlertTriangle, Globe, Image as ImageIcon } from "lucide-react";
+import { Loader2, Save, ArrowLeft, CheckCircle, AlertTriangle, Globe, Image as ImageIcon, Link2, RefreshCcw } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { BLOG_CATEGORIES } from "@shared/constants";
+import { BLOG_CATEGORIES, BLOG_POST_STATUSES } from "@shared/constants";
+
+type QualityCheck = {
+  id: string;
+  label: string;
+  status: "pass" | "warn" | "fail";
+  message: string;
+  points: number;
+  maxPoints: number;
+  source?: string;
+};
+
+type QualityField = {
+  id: string;
+  label: string;
+  score: number;
+  maxScore: number;
+  status: "pass" | "warn" | "fail";
+  checks: QualityCheck[];
+};
+
+type PostQuality = {
+  version: 1;
+  computedAt: string;
+  focusKeyphrase: string;
+  focusKeyphraseSource: string;
+  scores: { final: number; seo: number; readability: number };
+  fieldScores: Record<string, QualityField>;
+  blockers: string[];
+  warnings: string[];
+  recommendations: string[];
+};
+
+function getScoreVisual(score: number) {
+  if (score >= 80) {
+    return {
+      badgeClass: "bg-green-600 text-white border-green-700",
+      panelClass: "border-green-200 bg-green-50 text-green-800",
+      label: score >= 90 ? "Excelente" : "Bom",
+    };
+  }
+  if (score >= 60) {
+    return {
+      badgeClass: "bg-yellow-500 text-white border-yellow-600",
+      panelClass: "border-yellow-200 bg-yellow-50 text-yellow-800",
+      label: "Ajustar",
+    };
+  }
+  return {
+    badgeClass: "bg-red-600 text-white border-red-700",
+    panelClass: "border-red-200 bg-red-50 text-red-800",
+    label: "Crítico",
+  };
+}
+
+function FieldQualityHint({
+  field,
+  actionMap,
+}: {
+  field?: QualityField;
+  actionMap?: Record<string, string>;
+}) {
+  if (!field) {
+    return (
+      <div className="rounded border p-2 text-xs border-slate-200 bg-slate-50 text-slate-600">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold">Diagnóstico</span>
+          <span className="font-mono">--/100</span>
+        </div>
+        <div className="mt-1">Sem avaliação deste campo ainda (aguardando recálculo).</div>
+      </div>
+    );
+  }
+
+  const firstFail = field.checks.find((c) => c.status === "fail");
+  const firstWarn = field.checks.find((c) => c.status === "warn");
+  const primary = firstFail || firstWarn || field.checks.find((c) => c.status === "pass");
+  const level = firstFail ? "fail" : firstWarn ? "warn" : "pass";
+  const action = actionMap?.[field.id];
+  const normalizedScore = Math.round((field.score / Math.max(1, field.maxScore)) * 100);
+  const { panelClass, badgeClass, label } = getScoreVisual(normalizedScore);
+
+  return (
+    <div className={`rounded border p-2 text-xs ${panelClass}`}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold">{field.label}</span>
+        <div className="flex items-center gap-2">
+          <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-bold ${badgeClass}`}>
+            {normalizedScore}/100
+          </span>
+          <span className="font-medium opacity-80">{label}</span>
+        </div>
+      </div>
+      <div className="mt-1 text-[11px] opacity-80">Pontos internos: {field.score}/{field.maxScore}</div>
+      {primary && <div className="mt-1">{primary.message}</div>}
+      {action && (level === "warn" || level === "fail") && (
+        <div className="mt-1"><strong>Ação:</strong> {action}</div>
+      )}
+    </div>
+  );
+}
 
 export default function BlogEdit() {
   const [match, params] = useRoute("/admin/blog/:id");
@@ -34,6 +134,7 @@ export default function BlogEdit() {
     metaTitle: "",
     metaDescription: "",
     coverImage: "",
+    coverImageAlt: "",
     author: "",
     authorRole: "",
     status: "draft",
@@ -45,6 +146,35 @@ export default function BlogEdit() {
     errors: string[];
     warnings: string[];
   } | null>(null);
+  const [persistedPostQuality, setPersistedPostQuality] = useState<PostQuality | null>(null);
+  const [livePostQuality, setLivePostQuality] = useState<PostQuality | null>(null);
+  const [qualityPreviewLoading, setQualityPreviewLoading] = useState(false);
+
+  const extractPostQuality = (seoParams: any): PostQuality | null => {
+    let seo = seoParams;
+    if (typeof seo === "string") {
+      try { seo = JSON.parse(seo); } catch { seo = null; }
+    }
+    if (seo && typeof seo === "object" && seo.postQuality && typeof seo.postQuality === "object") {
+      return seo.postQuality as PostQuality;
+    }
+    return null;
+  };
+
+
+  const fieldActionMap: Record<string, string> = {
+    title: "Ajuste o H1 para refletir claramente o tema principal e incluir o termo foco.",
+    metaTitle: "Ajuste tamanho e inclua o termo foco mais cedo no título.",
+    metaDescription: "Ajuste tamanho (140-165) e inclua termo foco com uma chamada de ação clara.",
+    slug: "Use slug curto, limpo, com hífens e alinhado ao tema principal.",
+    canonicalPath: "Defina o canonical no formato /blog/seu-slug e mantenha coerência com o slug.",
+    excerpt: "Crie um resumo específico (120-220 chars), sem copiar a meta description.",
+    content: "Corrija headings/seções obrigatórias e garanta cobertura do tema + CTA.",
+    internalLinks: "Adicione links internos reais e aplique-os no HTML do conteúdo.",
+    coverImage: "Revise a imagem e gere uma capa mais relevante (sem placeholder).",
+    coverImageAlt: "Defina um ALT descritivo da capa com o tema foco do post (sem keyword stuffing).",
+    readability: "Quebre parágrafos e frases longas; melhore listas e conectivos.",
+  };
 
   const toCategorySelectValue = (value: string | null | undefined) => {
     const raw = String(value || "").trim();
@@ -54,6 +184,68 @@ export default function BlogEdit() {
     const byLabel = BLOG_CATEGORIES.find((c) => c.label.toLowerCase() === raw.toLowerCase());
     return byLabel?.id || (BLOG_CATEGORIES[0]?.id || "conversao");
   };
+
+  const categorySelectOptions = (() => {
+    const base = BLOG_CATEGORIES.map((c) => ({ id: c.id, label: c.label }));
+    const raw = String(formData.category || "").trim();
+    if (!raw) return base;
+    const known = BLOG_CATEGORIES.some((c) => c.id === raw || c.label.toLowerCase() === raw.toLowerCase());
+    if (known) return base;
+    return [...base, { id: raw, label: `${raw} (custom)` }];
+  })();
+
+  const statusSelectOptions = (() => {
+    const base = BLOG_POST_STATUSES.map((s) => ({ id: s.id, label: s.label }));
+    const raw = String(formData.status || "").trim();
+    if (!raw) return base;
+    const known = base.some((s) => s.id === raw);
+    if (known) return base;
+    return [...base, { id: raw, label: `${raw} (custom)` }];
+  })();
+
+  const currentQuality = livePostQuality || persistedPostQuality;
+  const previewPayload = useMemo(() => {
+    const internalLinks = internalLinksInput
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    const seoParams = (() => {
+      let seo: any = formData.seoParams;
+      if (typeof seo === "string") {
+        try { seo = JSON.parse(seo); } catch { seo = {}; }
+      }
+      if (!seo || typeof seo !== "object") return {};
+      const { postQuality: _pq, ...rest } = seo;
+      return rest;
+    })();
+    return {
+      title: formData.title || "",
+      slug: formData.slug || "",
+      category: formData.category || "",
+      content: formData.content || "",
+      excerpt: formData.excerpt || "",
+      metaTitle: formData.metaTitle || "",
+      metaDescription: formData.metaDescription || "",
+      coverImage: formData.coverImage || "",
+      coverImageAlt: (formData as any).coverImageAlt || "",
+      canonicalPath: (formData as any).canonicalPath || "",
+      internalLinks,
+      seoParams,
+    };
+  }, [
+    formData.title,
+    formData.slug,
+    formData.category,
+    formData.content,
+    formData.excerpt,
+    formData.metaTitle,
+    formData.metaDescription,
+    formData.coverImage,
+    (formData as any).coverImageAlt,
+    (formData as any).canonicalPath,
+    formData.seoParams,
+    internalLinksInput,
+  ]);
 
   // Fetch post data if editing
   const { data: post, isLoading: isLoadingPost } = useQuery<BlogPost>({
@@ -70,6 +262,7 @@ export default function BlogEdit() {
         metaDescription: post.metaDescription || "",
         excerpt: post.excerpt || "",
         coverImage: post.coverImage || "",
+        coverImageAlt: (post as any).coverImageAlt || "",
         category: post.category || BLOG_CATEGORIES[0]?.id || "conversao",
         internalLinks: Array.isArray(post.internalLinks)
           ? post.internalLinks
@@ -90,6 +283,9 @@ export default function BlogEdit() {
               })()
             : []);
       setInternalLinksInput(linksArray.join(", "));
+      const loadedQuality = extractPostQuality(post.seoParams);
+      setPersistedPostQuality(loadedQuality);
+      setLivePostQuality(null);
       
       // Load validation errors if present in seoParams
       let seo = post.seoParams as any;
@@ -107,14 +303,21 @@ export default function BlogEdit() {
       if (seo?.validationErrors && Array.isArray(seo.validationErrors) && seo.validationErrors.length > 0) {
         setSeoValidation({
           errors: seo.validationErrors,
-          warnings: []
+          warnings: Array.isArray(seo?.validationWarnings) ? seo.validationWarnings : []
         });
       } else if (post.status === 'review') {
          // Fallback if status is review but no explicit errors found
          setSeoValidation({
             errors: ["O post foi marcado para revisão, mas nenhum erro específico foi registrado nos metadados."],
-            warnings: []
+            warnings: Array.isArray(seo?.validationWarnings) ? seo.validationWarnings : []
          });
+      } else if (Array.isArray(seo?.validationWarnings) && seo.validationWarnings.length > 0) {
+        setSeoValidation({
+          errors: [],
+          warnings: seo.validationWarnings
+        });
+      } else {
+        setSeoValidation(null);
       }
     }
   }, [post]);
@@ -136,6 +339,44 @@ export default function BlogEdit() {
       handleChange("slug", slug);
     }
   }, [formData.title, isNew]);
+
+  // Live post-quality preview (Yoast-like) with debounce, using backend evaluator as single source of truth.
+  useEffect(() => {
+    const hasSomeData =
+      !!String(previewPayload.title || "").trim() ||
+      !!String(previewPayload.content || "").trim() ||
+      !!String(previewPayload.metaTitle || "").trim() ||
+      !!String((previewPayload as any).coverImageAlt || "").trim();
+    if (!hasSomeData) return;
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        setQualityPreviewLoading(true);
+        const res = await fetch("/api/admin/blog/posts/quality-preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify(previewPayload),
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        if (!res.ok) return;
+        if (data?.quality) setLivePostQuality(data.quality);
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          console.error("Post quality preview error:", err);
+        }
+      } finally {
+        if (!controller.signal.aborted) setQualityPreviewLoading(false);
+      }
+    }, 500);
+
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [previewPayload, isNew]);
 
   // Mutation for Saving
   const saveMutation = useMutation({
@@ -170,11 +411,31 @@ export default function BlogEdit() {
       return res.json();
     },
     onSuccess: (data) => {
+      if (data && typeof data === "object") {
+        setFormData(prev => ({
+          ...prev,
+          ...data,
+          metaTitle: data.metaTitle || "",
+          metaDescription: data.metaDescription || "",
+          excerpt: data.excerpt || "",
+          coverImage: data.coverImage || "",
+          coverImageAlt: (data as any).coverImageAlt || "",
+        }));
+        if (Array.isArray((data as any).internalLinks)) {
+          setInternalLinksInput(((data as any).internalLinks as string[]).join(", "));
+        }
+        const savedQuality = extractPostQuality((data as any).seoParams);
+        setPersistedPostQuality(savedQuality);
+        setLivePostQuality(savedQuality);
+      }
       toast({
         title: "Sucesso",
         description: "Post salvo com sucesso.",
       });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/blog/posts"] });
+      if (!isNew && id) {
+        queryClient.invalidateQueries({ queryKey: [`/api/admin/blog/posts/${id}`] });
+      }
       if (isNew) {
         setLocation(`/admin/blog/${data.id}`);
       }
@@ -222,6 +483,11 @@ export default function BlogEdit() {
       if (data.warnings && data.warnings.length > 0) {
         setSeoValidation({ errors: [], warnings: data.warnings });
       }
+      if (data?.post) {
+        const publishedQuality = extractPostQuality(data.post.seoParams);
+        setPersistedPostQuality(publishedQuality);
+        setLivePostQuality(publishedQuality);
+      }
     },
     onError: (error: Error) => {
       toast({
@@ -244,8 +510,12 @@ export default function BlogEdit() {
         setFormData(prev => ({
           ...prev,
           coverImage: data.post.coverImage || prev.coverImage || "",
+          coverImageAlt: (data.post as any).coverImageAlt || prev.coverImageAlt || "",
           seoParams: data.post.seoParams ?? prev.seoParams,
         }));
+        const imageQuality = extractPostQuality(data.post.seoParams);
+        setPersistedPostQuality(imageQuality);
+        setLivePostQuality(imageQuality);
       }
       queryClient.invalidateQueries({ queryKey: ["/api/admin/blog/posts"] });
       queryClient.invalidateQueries({ queryKey: [`/api/admin/blog/posts/${id}`] });
@@ -257,6 +527,38 @@ export default function BlogEdit() {
     onError: (error: Error) => {
       toast({
         title: "Erro ao corrigir imagem",
+        description: error.message,
+        variant: "destructive",
+      });
+    }
+  });
+
+  const recalcLinksMutation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch(`/api/admin/blog/posts/${id}/recalculate-links`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Falha ao recalcular links internos");
+      return data;
+    },
+    onSuccess: (data) => {
+      if (data?.post) {
+        const links = Array.isArray(data.post.internalLinks) ? data.post.internalLinks : [];
+        setFormData(prev => ({ ...prev, internalLinks: links }));
+        setInternalLinksInput(links.join(", "));
+        const linksQuality = extractPostQuality(data.post.seoParams);
+        setPersistedPostQuality(linksQuality);
+        setLivePostQuality(linksQuality);
+      }
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/blog/posts"] });
+      queryClient.invalidateQueries({ queryKey: [`/api/admin/blog/posts/${id}`] });
+      toast({
+        title: "Links internos recalculados",
+        description: data?.message || "Links internos atualizados.",
+      });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Erro ao recalcular links",
         description: error.message,
         variant: "destructive",
       });
@@ -293,6 +595,17 @@ export default function BlogEdit() {
             </div>
           </div>
           <div className="flex gap-2 mt-8">
+            {!isNew && (
+              <Button
+                variant="outline"
+                onClick={() => recalcLinksMutation.mutate()}
+                disabled={recalcLinksMutation.isPending}
+                className="bg-white"
+              >
+                {recalcLinksMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Link2 className="mr-2 h-4 w-4" />}
+                Recalcular Links
+              </Button>
+            )}
             {!isNew && (
               <Button
                 variant="outline"
@@ -335,6 +648,36 @@ export default function BlogEdit() {
             )}
           </div>
         </div>
+
+        {currentQuality && (
+          <div className="mb-4 sticky top-0 z-10">
+            <div className="rounded-lg border bg-white/95 backdrop-blur p-3 shadow-sm">
+              <div className="flex flex-wrap items-center gap-2 justify-between">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-semibold">Nota SEO Editorial</span>
+                  <span className={`inline-flex items-center rounded-md border px-3 py-1 text-sm font-bold ${getScoreVisual(currentQuality.scores.final).badgeClass}`}>
+                    {currentQuality.scores.final}/100
+                  </span>
+                  <span className="text-xs font-medium text-slate-600">{getScoreVisual(currentQuality.scores.final).label}</span>
+                  {qualityPreviewLoading && (
+                    <span className="text-xs text-muted-foreground flex items-center gap-1">
+                      <Loader2 className="h-3 w-3 animate-spin" /> recalculando...
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className={`inline-flex items-center rounded-md border px-2 py-1 font-semibold ${getScoreVisual(currentQuality.scores.seo).badgeClass}`}>
+                    SEO {currentQuality.scores.seo}/100
+                  </span>
+                  <span className={`inline-flex items-center rounded-md border px-2 py-1 font-semibold ${getScoreVisual(currentQuality.scores.readability).badgeClass}`}>
+                    Legibilidade {currentQuality.scores.readability}/100
+                  </span>
+                  <Badge variant="outline">Termo foco: {currentQuality.focusKeyphrase}</Badge>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Validation Feedback */}
         {seoValidation && (
@@ -400,6 +743,7 @@ export default function BlogEdit() {
                         onChange={(e) => handleChange("title", e.target.value)}
                         placeholder="Título do artigo..."
                       />
+                      <FieldQualityHint field={currentQuality?.fieldScores?.title} actionMap={fieldActionMap} />
                     </div>
                     
                     <div className="space-y-2">
@@ -413,6 +757,8 @@ export default function BlogEdit() {
                       <p className="text-xs text-muted-foreground">
                         Dica: Use tags HTML (h2, h3, p, ul, li) para estruturar o conteúdo.
                       </p>
+                      <FieldQualityHint field={currentQuality?.fieldScores?.content} actionMap={fieldActionMap} />
+                      <FieldQualityHint field={currentQuality?.fieldScores?.readability} actionMap={fieldActionMap} />
                     </div>
                   </CardContent>
                 </Card>
@@ -434,6 +780,7 @@ export default function BlogEdit() {
                           {(formData.metaTitle ?? "").length}/60
                         </Badge>
                       </div>
+                      <FieldQualityHint field={currentQuality?.fieldScores?.metaTitle} actionMap={fieldActionMap} />
                     </div>
 
                     <div className="space-y-2">
@@ -452,6 +799,7 @@ export default function BlogEdit() {
                           {(formData.metaDescription ?? "").length} chars (ideal: 140-165)
                         </Badge>
                       </div>
+                      <FieldQualityHint field={currentQuality?.fieldScores?.metaDescription} actionMap={fieldActionMap} />
                     </div>
                   </CardContent>
                 </Card>
@@ -473,10 +821,9 @@ export default function BlogEdit() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="draft">Rascunho</SelectItem>
-                          <SelectItem value="review">Em Revisão</SelectItem>
-                          <SelectItem value="published">Publicado</SelectItem>
-                          <SelectItem value="scheduled">Agendado</SelectItem>
+                          {statusSelectOptions.map((status) => (
+                            <SelectItem key={status.id} value={status.id}>{status.label}</SelectItem>
+                          ))}
                         </SelectContent>
                       </Select>
                     </div>
@@ -491,7 +838,7 @@ export default function BlogEdit() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          {BLOG_CATEGORIES.map((cat) => (
+                          {categorySelectOptions.map((cat) => (
                             <SelectItem key={cat.id} value={cat.id}>
                               {cat.label}
                             </SelectItem>
@@ -506,6 +853,7 @@ export default function BlogEdit() {
                         value={formData.slug ?? ""} 
                         onChange={(e) => handleChange("slug", e.target.value)}
                       />
+                      <FieldQualityHint field={currentQuality?.fieldScores?.slug} actionMap={fieldActionMap} />
                     </div>
 
                     <div className="space-y-2">
@@ -520,8 +868,30 @@ export default function BlogEdit() {
                           <img src={formData.coverImage || undefined} className="w-full h-full object-cover" />
                         </div>
                       )}
+                      <FieldQualityHint field={currentQuality?.fieldScores?.coverImage} actionMap={fieldActionMap} />
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label>ALT da Imagem de Capa</Label>
+                      <Input
+                        value={(formData as any).coverImageAlt ?? ""}
+                        onChange={(e) => handleChange("coverImageAlt" as any, e.target.value)}
+                        placeholder="Descrição objetiva da imagem com contexto do tema"
+                      />
+                      <FieldQualityHint field={currentQuality?.fieldScores?.coverImageAlt} actionMap={fieldActionMap} />
                     </div>
                     
+                    <div className="space-y-2">
+                      <Label>Resumo (Excerpt)</Label>
+                      <Textarea
+                        value={formData.excerpt ?? ""}
+                        onChange={(e) => handleChange("excerpt", e.target.value)}
+                        rows={3}
+                        placeholder="Resumo curto do post para cards/listagens"
+                      />
+                      <FieldQualityHint field={currentQuality?.fieldScores?.excerpt} actionMap={fieldActionMap} />
+                    </div>
+
                     <div className="space-y-2">
                       <Label>Links Internos (Slugs, sep. vírgula)</Label>
                       <Textarea 
@@ -529,6 +899,7 @@ export default function BlogEdit() {
                         onChange={(e) => setInternalLinksInput(e.target.value)}
                         placeholder="ex: como-vender-mais, seo-para-iniciantes"
                       />
+                      <FieldQualityHint field={currentQuality?.fieldScores?.internalLinks} actionMap={fieldActionMap} />
                     </div>
 
                     <div className="space-y-2">
@@ -537,6 +908,67 @@ export default function BlogEdit() {
                         value={formData.author ?? ""} 
                         onChange={(e) => handleChange("author", e.target.value)}
                       />
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label>Cargo do Autor</Label>
+                      <Input
+                        value={formData.authorRole ?? ""}
+                        onChange={(e) => handleChange("authorRole", e.target.value)}
+                        placeholder="Ex: Especialista em SEO"
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label>Bio do Autor</Label>
+                      <Textarea
+                        value={formData.authorBio ?? ""}
+                        onChange={(e) => handleChange("authorBio", e.target.value)}
+                        rows={3}
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label>Tempo de Leitura</Label>
+                      <div className="flex gap-2">
+                        <Input
+                          value={formData.readingTime ?? ""}
+                          onChange={(e) => handleChange("readingTime", e.target.value)}
+                          placeholder="Ex: 6 min"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon"
+                          onClick={() => {
+                            const text = String(formData.content || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+                            const minutes = Math.max(1, Math.ceil((text ? text.split(" ").filter(Boolean).length : 0) / 200));
+                            handleChange("readingTime", `${minutes} min`);
+                          }}
+                          title="Recalcular"
+                        >
+                          <RefreshCcw className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label>Canonical Path</Label>
+                      <Input
+                        value={formData.canonicalPath ?? ""}
+                        onChange={(e) => handleChange("canonicalPath", e.target.value)}
+                        placeholder="/blog/seu-slug"
+                      />
+                      <FieldQualityHint field={currentQuality?.fieldScores?.canonicalPath} actionMap={fieldActionMap} />
+                    </div>
+
+                    <div className="space-y-2 text-xs text-muted-foreground border rounded-md p-3 bg-slate-50">
+                      <div><strong>Publicado em:</strong> {formData.publishedAt ? new Date(formData.publishedAt as any).toLocaleString() : "-"}</div>
+                      <div><strong>Atualizado em:</strong> {formData.updatedAt ? new Date(formData.updatedAt as any).toLocaleString() : "-"}</div>
+                      <div><strong>contentJson:</strong> {Array.isArray(formData.contentJson as any) ? `${(formData.contentJson as any[]).length} blocos` : (formData.contentJson ? "JSON" : "-")}</div>
+                      <div><strong>TOC:</strong> {Array.isArray(formData.toc as any) ? `${(formData.toc as any[]).length} itens` : (formData.toc ? "JSON" : "-")}</div>
+                      <div><strong>relatedPosts:</strong> {Array.isArray(formData.relatedPosts as any) ? `${(formData.relatedPosts as any[]).length} itens` : "-"}</div>
+                      <div><strong>sourceRefs:</strong> {Array.isArray(formData.sourceRefs as any) ? `${(formData.sourceRefs as any[]).length} fontes` : "-"}</div>
                     </div>
                   </CardContent>
                 </Card>

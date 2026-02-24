@@ -80,7 +80,7 @@ export default function BlogCategory() {
                   <div className="relative aspect-video overflow-hidden cursor-pointer">
                     <img 
                       src={post.coverImage || undefined} 
-                      alt={post.title}
+                      alt={(post as any).coverImageAlt || post.title}
                       className="object-cover w-full h-full group-hover:scale-105 transition-transform duration-500"
                     />
                     {/* Dark Overlay */}

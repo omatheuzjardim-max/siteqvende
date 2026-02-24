@@ -1,6 +1,6 @@
 import cron from "node-cron";
 import { storage } from "../storage";
-import { generateBlogPost, suggestTopic, GenerateParams, getSourceIdeasForTag } from "./generator";
+import { generateBlogPost, suggestTopic, GenerateParams, getSourceIdeasForTag, deriveExcerptFromHtml, estimateReadingTimeFromHtml } from "./generator";
 import { validateSeo } from "./seoGate";
 import { BLOG_CATEGORIES, AUTOMATION_DEFAULTS, DEFAULT_TIMEZONE, DEFAULT_COVER_IMAGE, CRON_INTERVAL_MINUTES, AUTHORS, AI_AUTHOR_NAME } from "@shared/constants";
 import { checkDuplication } from "./dedup";
@@ -700,6 +700,7 @@ async function executeSchedule(settings: AutomationSettings, runId?: number): Pr
       category: categoryDef.label,
       sources: settings.sources,
       existingPosts: existingPosts.map(p => p.slug),
+      existingPostCatalog: existingPosts,
       targetTag, // Pass the tag explicitly for image/content focus
       ctaContext: (categoryDef as any).ctaContext // Pass the new CTA context
     };
@@ -816,16 +817,19 @@ async function executeSchedule(settings: AutomationSettings, runId?: number): Pr
         title: generated.title || "Rascunho Automático",
         slug: generated.slug || `draft-${Date.now()}`,
         category: categoryDef.label,
-        excerpt: generated.metaDescription || "Resumo pendente",
+        excerpt: (generated.excerpt && String(generated.excerpt).trim()) || deriveExcerptFromHtml(generated.content || "", generated.metaDescription || "") || "Resumo pendente",
         content: generated.content || "Conteúdo pendente",
         contentJson: generated.contentJson || [],
         metaTitle: generated.metaTitle || generated.title || "Título pendente",
         metaDescription: generated.metaDescription || "Descrição pendente",
+        canonicalPath: generated.canonicalPath || `/blog/${generated.slug || `draft-${Date.now()}`}`,
         coverImage: generated.coverImage || DEFAULT_COVER_IMAGE,
+        coverImageAlt: String((generated as any).coverImageAlt || generated.unsplashResult?.alt || generated.title || "").trim() || null,
         author: pickedAuthor.name,
         authorRole: pickedAuthor.role,
         authorBio: pickedAuthor.bio,
         status: status,
+        readingTime: estimateReadingTimeFromHtml(generated.content || ""),
         sourceRefs: generated.sourceRefs,
         internalLinks: generated.relatedSlugs,
         seoParams: seoParams,

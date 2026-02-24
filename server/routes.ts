@@ -6,7 +6,7 @@ import { z } from "zod";
 import { AuditResponse, AuditErrorResponse } from "@shared/types";
 import { InsertDiagnostic, insertBlogPostSchema } from "@shared/schema";
 import { validateSeo, SEO_CONFIG } from "./blog/seoGate";
-import { generateBlogPost, suggestTopic, validateConnection, AIConfig, SYSTEM_PROMPT_TEMPLATE, reviewAndFixPost, resolveCoverImageForPostStrategy } from "./blog/generator";
+import { generateBlogPost, suggestTopic, validateConnection, AIConfig, SYSTEM_PROMPT_TEMPLATE, reviewAndFixPost, resolveCoverImageForPostStrategy, buildRelatedSlugsFallback, deriveExcerptFromHtml, estimateReadingTimeFromHtml } from "./blog/generator";
 import { blogPosts as initialPosts } from "../client/src/content/blog/posts";
 import dns from "dns";
 import { URL } from "url";
@@ -20,6 +20,7 @@ import { DEFAULT_TIMEZONE, CRON_INTERVAL_MINUTES, MAX_CONCURRENT_AUDITS, CACHE_T
 import { initScheduler, runAutomationLogic, getSchedulerState, SCHEDULER_DEFAULTS, resetSchedulerState, recalculateNextScheduled, rescheduleSchedulerTimer } from "./blog/scheduler";
 import { DEDUP_CONFIG } from "./blog/dedup";
 import { ERROR_TO_CONTENT_MAP, getRecommendedPostsForError, getDiagnosticFrequencyWeights } from "./blog/analyzer";
+import { evaluatePostQuality } from "./blog/postQuality";
 import fs from "fs";
 import path from "path";
 import * as cheerio from "cheerio";
@@ -85,6 +86,28 @@ const normalizeBlogCategoryValue = (value: any): string => {
   if (byId) return byId.label;
   const byLabel = BLOG_CATEGORIES.find((c) => c.label.toLowerCase() === raw.toLowerCase());
   return byLabel?.label || raw;
+};
+
+const parseSeoParamsObject = (value: any): Record<string, any> => {
+  if (!value) return {};
+  if (typeof value === "string") {
+    try { return JSON.parse(value); } catch { return {}; }
+  }
+  return typeof value === "object" ? value : {};
+};
+
+const withPostQuality = <T extends { seoParams?: any }>(post: T | undefined | null): T | undefined => {
+  if (!post) return undefined;
+  const seo = parseSeoParamsObject(post.seoParams);
+  const quality = evaluatePostQuality(post as any);
+  return {
+    ...post,
+    seoParams: {
+      ...seo,
+      postQuality: quality,
+      focusKeyphrase: quality.focusKeyphrase,
+    },
+  };
 };
 
 // Security Helpers (Moved to ./lib/fetcher.ts)
@@ -1031,12 +1054,38 @@ export async function registerRoutes(
     res.json(posts);
   });
 
+  app.post("/api/admin/blog/posts/quality-preview", requireAdmin, async (req, res) => {
+    try {
+      const payload = { ...(req.body || {}) } as any;
+      if (payload.category !== undefined) {
+        payload.category = normalizeBlogCategoryValue(payload.category);
+      }
+      if (typeof payload.internalLinks === "string") {
+        payload.internalLinks = payload.internalLinks
+          .split(",")
+          .map((s: string) => s.trim())
+          .filter(Boolean);
+      }
+      if (payload.seoParams && typeof payload.seoParams === "string") {
+        payload.seoParams = parseSeoParamsObject(payload.seoParams);
+      } else if (payload.seoParams && typeof payload.seoParams === "object") {
+        const { postQuality, ...seoWithoutQuality } = payload.seoParams;
+        payload.seoParams = seoWithoutQuality;
+      }
+      const quality = evaluatePostQuality(payload);
+      res.json({ ok: true, quality });
+    } catch (error) {
+      console.error("Post Quality Preview Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao avaliar qualidade do post." });
+    }
+  });
+
   app.get("/api/admin/blog/posts/:id", requireAdmin, async (req, res) => {
     const id = parseInt(String(req.params.id));
     if (isNaN(id)) return res.status(400).json({ ok: false, message: "ID inválido" });
     const post = await storage.getBlogPost(id);
     if (!post) return res.status(404).json({ ok: false, message: "Post não encontrado" });
-    res.json(post);
+    res.json(withPostQuality(post));
   });
 
   app.post("/api/admin/blog/posts", requireAdmin, async (req, res) => {
@@ -1051,7 +1100,7 @@ export async function registerRoutes(
       }
 
       const post = await storage.createBlogPost(data);
-      res.status(201).json(post);
+      res.status(201).json(withPostQuality(post));
     } catch (e) {
       if (e instanceof z.ZodError) {
         return res.status(400).json({ ok: false, message: "Dados inválidos", errors: e.errors });
@@ -1077,7 +1126,7 @@ export async function registerRoutes(
 
     const updated = await storage.updateBlogPost(id, updates);
     if (!updated) return res.status(404).json({ ok: false, message: "Post não encontrado" });
-    res.json(updated);
+    res.json(withPostQuality(updated));
   });
 
   app.delete("/api/admin/blog/posts/:id", requireAdmin, async (req, res) => {
@@ -1131,7 +1180,7 @@ export async function registerRoutes(
     }
 
     const published = await storage.publishBlogPost(id);
-    res.json({ ok: true, post: published, warnings: validation.warnings });
+    res.json({ ok: true, post: withPostQuality(published), warnings: validation.warnings });
   });
 
   app.post("/api/admin/blog/posts/:id/fix", requireAdmin, async (req, res) => {
@@ -1201,7 +1250,7 @@ export async function registerRoutes(
             ok: true, 
             message: newValidation.isValid ? "Post corrigido com sucesso!" : "Post corrigido, mas ainda requer atenção.",
             status: newStatus,
-            post: finalPost
+            post: withPostQuality(finalPost)
         });
     } catch (error) {
         console.error("Auto-Fix Error:", error);
@@ -1247,6 +1296,11 @@ export async function registerRoutes(
 
       const updated = await storage.updateBlogPost(id, {
         coverImage: finalResolution.coverImage,
+        coverImageAlt:
+          String(finalResolution.imageResult?.alt || "").trim() ||
+          String(finalResolution.imageBrief?.subject || "").trim() ||
+          post.coverImageAlt ||
+          post.title,
         seoParams: updatedSeo,
       });
 
@@ -1255,7 +1309,7 @@ export async function registerRoutes(
         message: finalResolution.coverImage === previousCoverImage
           ? "A IA retornou a mesma imagem. Clique novamente para tentar outra variação."
           : "Imagem atualizada com sucesso.",
-        post: updated,
+        post: withPostQuality(updated),
         imageAudit: {
           previousCoverImage,
           newCoverImage: finalResolution.coverImage,
@@ -1268,6 +1322,35 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Fix Image Error:", error);
       return res.status(500).json({ ok: false, message: "Erro ao gerar nova imagem para o post." });
+    }
+  });
+
+  app.post("/api/admin/blog/posts/:id/recalculate-links", requireAdmin, async (req, res) => {
+    const id = parseInt(String(req.params.id));
+    if (isNaN(id)) return res.status(400).json({ ok: false, message: "ID inválido" });
+
+    try {
+      const post = await storage.getBlogPost(id);
+      if (!post) return res.status(404).json({ ok: false, message: "Post não encontrado" });
+
+      const existingPosts = await storage.getAllBlogPostSlugs();
+      const allSlugs = existingPosts.map((p) => p.slug);
+      const links = buildRelatedSlugsFallback(post.title, allSlugs, post.slug);
+
+      const updated = await storage.updateBlogPost(id, {
+        internalLinks: links,
+      });
+
+      return res.json({
+        ok: true,
+        message: links.length
+          ? `Links internos recalculados (${links.length}).`
+          : "Nenhum link interno relacionado encontrado para este post.",
+        post: withPostQuality(updated),
+      });
+    } catch (error) {
+      console.error("Recalculate Internal Links Error:", error);
+      return res.status(500).json({ ok: false, message: "Erro ao recalcular links internos." });
     }
   });
 
@@ -1311,7 +1394,8 @@ export async function registerRoutes(
         targetTag,
         ctaContext: targetService, // Map targetService to ctaContext
         sources: sources || [],
-        existingPosts: existingPosts.map(p => p.slug)
+        existingPosts: existingPosts.map(p => p.slug),
+        existingPostCatalog: existingPosts
       });
 
       // 2. Validate SEO (Just for status determination)
@@ -1346,18 +1430,23 @@ export async function registerRoutes(
         }
       } catch {}
 
+      const derivedExcerpt = deriveExcerptFromHtml(processedContent, generated.metaDescription || "");
+      const estimatedReadingTime = estimateReadingTimeFromHtml(processedContent);
+
       const newPost = await storage.createBlogPost({
         ...generated,
         content: processedContent,
         category: normalizedCategory,
+        coverImageAlt: String((generated as any).coverImageAlt || generated.unsplashResult?.alt || generated.title || "").trim() || null,
         author: authorPick.name, 
         authorRole: authorPick.role,
         authorBio: authorPick.bio,
-        excerpt: generated.metaDescription,
+        excerpt: (generated.excerpt && String(generated.excerpt).trim()) || derivedExcerpt || generated.metaDescription || "",
         status: status,
         toc: toc,
         internalLinks: generated.relatedSlugs || [],
-        readingTime: "5 min",
+        readingTime: estimatedReadingTime,
+        canonicalPath: generated.canonicalPath || `/blog/${generated.slug}`,
         seoParams: {
           // Removed generated.seoParams (not part of GeneratedPost). We attach validation & image audit below.
           validationErrors: validation.errors,
@@ -1368,7 +1457,7 @@ export async function registerRoutes(
 
       res.json({
         ok: true,
-        post: newPost
+        post: withPostQuality(newPost)
       });
     } catch (error) {
       console.error("Generate Post Error:", error);
