@@ -43,6 +43,7 @@ import {
   Settings2,
   Trash2,
   Wand2,
+  X,
 } from "lucide-react";
 import { formatDateToBrazilShort } from "@/lib/dateUtils";
 import { useToast } from "@/hooks/use-toast";
@@ -59,6 +60,7 @@ type PostQualityLite = {
 
 type AutomationSettings = {
   enabled?: boolean;
+  intervalMinutes?: number;
   postsPerDay?: number;
   categoriesMode?: "ALL" | "SELECTED";
   selectedCategories?: string[];
@@ -89,6 +91,7 @@ type AutomationRules = {
     intervalMinutes?: number;
     timezone?: string;
     postingMode?: "SLOTS" | "INTERVAL";
+    fixedIntervalMinutes?: number;
     intervalMinSeconds?: number;
     intervalMaxSeconds?: number;
   };
@@ -112,6 +115,13 @@ type AutomationInsights = {
     fail?: number;
     skip?: number;
   };
+};
+
+type BlogAuthor = {
+  name: string;
+  role: string;
+  bio?: string;
+  avatarUrl?: string;
 };
 
 function extractPostQualityScore(post: BlogPost): number | null {
@@ -156,6 +166,7 @@ export default function BlogList() {
   const [automationConfig, setAutomationConfig] = useState<AutomationSettings>({});
   const [automationDirty, setAutomationDirty] = useState(false);
   const [newSource, setNewSource] = useState("");
+  const [authors, setAuthors] = useState<BlogAuthor[]>([]);
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -216,6 +227,15 @@ export default function BlogList() {
     },
   });
 
+  const { data: serverAuthors = [] } = useQuery<BlogAuthor[]>({
+    queryKey: ["/api/admin/settings/blog_authors"],
+    queryFn: async () => {
+      const res = await fetch("/api/admin/settings/blog_authors", { credentials: "include" });
+      if (!res.ok) throw new Error("Falha ao carregar autores");
+      return res.json();
+    },
+  });
+
   const effectiveAutomation = React.useMemo<AutomationSettings>(() => ({
     ...(automationRules?.defaults || {}),
     ...(serverAutomationConfig || {}),
@@ -230,6 +250,26 @@ export default function BlogList() {
       ...(serverAutomationConfig || {}),
     });
   }, [automationRules, serverAutomationConfig, automationDirty]);
+
+  React.useEffect(() => {
+    if (Array.isArray(serverAuthors)) {
+      setAuthors(serverAuthors);
+    }
+  }, [serverAuthors]);
+
+  React.useEffect(() => {
+    (async () => {
+      if (authors.length > 0) return;
+      try {
+        const res = await fetch("/api/blog/authors", { credentials: "include" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) setAuthors(data);
+      } catch {
+        // best-effort fallback for local defaults
+      }
+    })();
+  }, [authors.length]);
 
   const filteredPosts = posts?.filter((post) =>
     post.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -288,6 +328,81 @@ export default function BlogList() {
     },
   });
 
+  const saveAuthorsMutation = useMutation({
+    mutationFn: async (list: BlogAuthor[]) => {
+      const res = await fetch("/api/admin/settings/blog_authors", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(list),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error((data as any)?.message || "Falha ao salvar autores");
+      return data;
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["/api/admin/settings/blog_authors"] });
+      toast({ title: "Autores atualizados", description: "Lista de autores salva com sucesso." });
+    },
+    onError: (error: any) => {
+      toast({ title: "Erro", description: error?.message || "Falha ao salvar autores.", variant: "destructive" });
+    },
+  });
+
+  const uploadAvatarMutation = useMutation({
+    mutationFn: async ({ index, file }: { index: number; file: File }) => {
+      const toDataUrl = (f: File) =>
+        new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = (e) => reject(e);
+          reader.readAsDataURL(f);
+        });
+
+      const dataUrl = await toDataUrl(file);
+      const res = await fetch("/api/admin/upload/author-avatar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ fileName: file.name, dataUrl }),
+      });
+
+      const text = await res.text();
+      if (!res.ok) {
+        let message = "Falha ao enviar imagem";
+        try {
+          const err = text ? JSON.parse(text) : null;
+          if (err?.message) message = err.message;
+        } catch {
+          if (text.trim().toLowerCase().startsWith("<!doctype")) {
+            message = "Resposta inválida do servidor (HTML). Recarregue a página ou reinicie o servidor.";
+          }
+        }
+        throw new Error(message);
+      }
+
+      let parsed: any = null;
+      try {
+        parsed = text ? JSON.parse(text) : null;
+      } catch {
+        throw new Error("Resposta inesperada do servidor ao enviar imagem.");
+      }
+      if (!parsed?.url) throw new Error("Servidor não retornou a URL da imagem.");
+      return { index, url: String(parsed.url) };
+    },
+    onSuccess: ({ index, url }) => {
+      setAuthors((prev) => {
+        const next = [...prev];
+        next[index] = { ...next[index], avatarUrl: url };
+        return next;
+      });
+      toast({ title: "Imagem atualizada", description: "Foto do autor atualizada com sucesso." });
+    },
+    onError: (error: any) => {
+      toast({ title: "Erro ao enviar", description: error?.message || "Não foi possível enviar a imagem.", variant: "destructive" });
+    },
+  });
+
   const runAutomationMutation = useMutation({
     mutationFn: async () => apiRequest("POST", "/api/admin/blog/automation/run", { manualOverride: true }),
     onSuccess: async () => {
@@ -342,6 +457,22 @@ export default function BlogList() {
     },
   });
 
+  const addAuthor = () => {
+    setAuthors((prev) => [...prev, { name: "", role: "", bio: "", avatarUrl: "" }]);
+  };
+
+  const removeAuthor = (index: number) => {
+    setAuthors((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const updateAuthor = (index: number, field: keyof BlogAuthor, value: string) => {
+    setAuthors((prev) => {
+      const next = [...prev];
+      next[index] = { ...next[index], [field]: value };
+      return next;
+    });
+  };
+
   const getReviewErrors = (post: BlogPost) => {
     let seo = post.seoParams as any;
     if (typeof seo === "string") {
@@ -354,7 +485,7 @@ export default function BlogList() {
   };
 
   const flowSteps = [
-    ["1. Scheduler decide se deve rodar agora", "Lê blog_automation e blog_automation_state para avaliar janela horária, modo (SLOTS/INTERVAL), intervalos e o próximo agendamento."],
+    ["1. Scheduler decide se deve rodar agora", "Lê blog_automation e blog_automation_state para avaliar o intervalo fixo (intervalMinutes) e o próximo agendamento."],
     ["2. Escolha da categoria e tag alvo (inclui diagnósticos)", "Usa categoriesMode/tagsMode, rotação e tags dinâmicas do analisador de diagnósticos para definir a pauta base."],
     ["3. Fontes entram na ideação", "As URLs de blog_automation.sources alimentam getSourceIdeasForTag(...) e enriquecem a sugestão de tópico."],
     ["4. Sugestão de tópico com deduplicação", "suggestTopic(...) recebe categoria/tag/fontes/títulos recentes; o Dedup Gate tenta até 3 vezes e pode gerar SKIP."],
@@ -481,9 +612,9 @@ export default function BlogList() {
                     {effectiveAutomation.enabled ? "Ativa" : "Pausada"}
                   </Badge>
                 </div>
-                <div className="text-xs text-slate-500">Modo: <span className="font-medium text-slate-700">{effectiveAutomation.postingMode || "INTERVAL"}</span></div>
+                <div className="text-xs text-slate-500">Modo: <span className="font-medium text-slate-700">INTERVALO FIXO</span></div>
                 <div className="text-xs text-slate-500">Timezone: <span className="font-medium text-slate-700">{effectiveAutomation.timezone || "America/Sao_Paulo"}</span></div>
-                <div className="text-xs text-slate-500">Posts/dia: <span className="font-medium text-slate-700">{effectiveAutomation.postsPerDay ?? 2}</span></div>
+                <div className="text-xs text-slate-500">Intervalo: <span className="font-medium text-slate-700">{effectiveAutomation.intervalMinutes ?? 60} min</span></div>
               </CardContent>
             </Card>
 
@@ -541,41 +672,44 @@ export default function BlogList() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
                 <div className="space-y-2">
-                  <Label>Modo de postagem</Label>
-                  <Select value={effectiveAutomation.postingMode || "INTERVAL"} onValueChange={(val: "SLOTS" | "INTERVAL") => updateAutomation("postingMode", val)}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="INTERVAL">INTERVAL</SelectItem>
-                      <SelectItem value="SLOTS">SLOTS</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <Label>Intervalo fixo (minutos)</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    value={effectiveAutomation.intervalMinutes ?? 60}
+                    onChange={(e) => {
+                      const minutes = Math.max(1, Math.min(1440, parseInt(e.target.value) || 1));
+                      setAutomationConfig((prev) => ({
+                        ...prev,
+                        intervalMinutes: minutes,
+                        postingMode: "INTERVAL",
+                        intervalMinSeconds: minutes * 60,
+                        intervalMaxSeconds: minutes * 60,
+                      }));
+                      setAutomationDirty(true);
+                    }}
+                  />
                 </div>
                 <div className="space-y-2">
-                  <Label>Posts por dia</Label>
-                  <Input type="number" min={1} max={12} value={effectiveAutomation.postsPerDay ?? 2} onChange={(e) => updateAutomation("postsPerDay", parseInt(e.target.value) || 1)} />
+                  <Label>Resumo da cadência</Label>
+                  <div className="h-10 rounded-md border bg-slate-50 px-3 flex items-center text-sm text-slate-700">
+                    A cada {effectiveAutomation.intervalMinutes ?? 60} minutos
+                  </div>
                 </div>
                 <div className="space-y-2">
-                  <Label>Janela início (0-23h)</Label>
-                  <Input type="number" min={0} max={23} value={effectiveAutomation.activeWindowStart ?? 8} onChange={(e) => updateAutomation("activeWindowStart", parseInt(e.target.value) || 0)} />
+                  <Label>Faixa suportada</Label>
+                  <div className="h-10 rounded-md border bg-slate-50 px-3 flex items-center text-sm text-slate-700">
+                    1 min até 24h (1440 min)
+                  </div>
                 </div>
                 <div className="space-y-2">
-                  <Label>Janela fim (0-23h)</Label>
-                  <Input type="number" min={0} max={23} value={effectiveAutomation.activeWindowEnd ?? 20} onChange={(e) => updateAutomation("activeWindowEnd", parseInt(e.target.value) || 0)} />
+                  <Label>Modelo</Label>
+                  <div className="h-10 rounded-md border bg-slate-50 px-3 flex items-center text-xs text-slate-600">
+                    Intervalo fixo (sem posts/dia e sem janela horária)
+                  </div>
                 </div>
               </div>
-
-              {(effectiveAutomation.postingMode || "INTERVAL") === "INTERVAL" && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 rounded-lg border bg-slate-50 p-4">
-                  <div className="space-y-2">
-                    <Label>Intervalo mínimo (segundos)</Label>
-                    <Input type="number" min={60} value={effectiveAutomation.intervalMinSeconds ?? (automationRules?.scheduler?.intervalMinSeconds ?? 60)} onChange={(e) => updateAutomation("intervalMinSeconds", parseInt(e.target.value) || 60)} />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Intervalo máximo (segundos)</Label>
-                    <Input type="number" min={60} value={effectiveAutomation.intervalMaxSeconds ?? (automationRules?.scheduler?.intervalMaxSeconds ?? 86400)} onChange={(e) => updateAutomation("intervalMaxSeconds", parseInt(e.target.value) || 86400)} />
-                  </div>
-                </div>
-              )}
 
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
                 <Card className="border-slate-200 shadow-none">
@@ -719,7 +853,7 @@ export default function BlogList() {
                       <div className="rounded border bg-slate-50 p-3">
                         <div className="font-semibold text-slate-700 mb-1">Scheduler base</div>
                         <div className="text-slate-600">
-                          loop {automationRules?.scheduler?.intervalMinutes ?? "—"} min · default mode {automationRules?.scheduler?.postingMode || "—"}
+                          loop {automationRules?.scheduler?.intervalMinutes ?? "—"} min · intervalo fixo padrão {automationRules?.scheduler?.fixedIntervalMinutes ?? automationRules?.scheduler?.intervalMinutes ?? "—"} min
                         </div>
                       </div>
                       <details className="rounded border p-3">
@@ -729,6 +863,119 @@ export default function BlogList() {
                     </div>
                   </CardContent>
                 </Card>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card className="border-emerald-100 shadow-sm">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-emerald-800">
+                <Database className="w-5 h-5" />
+                Autores do Blog
+              </CardTitle>
+              <CardDescription>
+                Gestão de autores usada pelo fluxo atual de criação e pela renderização dos posts.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {authors.length === 0 && (
+                <div className="text-sm text-slate-500">Nenhum autor cadastrado.</div>
+              )}
+              <div className="space-y-3">
+                {authors.map((a, i) => (
+                  <div key={`${a.name || "author"}-${i}`} className="p-4 border rounded-lg bg-slate-50 grid grid-cols-1 md:grid-cols-4 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs">Nome</Label>
+                      <Input value={a.name || ""} onChange={(e) => updateAuthor(i, "name", e.target.value)} placeholder="Ex.: Marina Duarte" className="h-9" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Função</Label>
+                      <Input value={a.role || ""} onChange={(e) => updateAuthor(i, "role", e.target.value)} placeholder="Ex.: SEO Técnico" className="h-9" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Foto do Autor</Label>
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-full bg-slate-200 overflow-hidden flex items-center justify-center text-[10px] text-slate-500">
+                          {a.avatarUrl ? <img src={a.avatarUrl} alt={a.name || "Autor"} className="w-full h-full object-cover" /> : "Sem foto"}
+                        </div>
+                        <div className="flex-1 flex flex-col gap-1">
+                          <Input
+                            value={a.avatarUrl || ""}
+                            onChange={(e) => updateAuthor(i, "avatarUrl", e.target.value)}
+                            placeholder="https://... ou use o upload"
+                            className="h-9"
+                          />
+                          <div className="flex items-center gap-2">
+                            <input
+                              id={`campaign-avatar-file-${i}`}
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                uploadAvatarMutation.mutate({ index: i, file });
+                                e.target.value = "";
+                              }}
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8"
+                              disabled={uploadAvatarMutation.isPending}
+                              onClick={() => (document.getElementById(`campaign-avatar-file-${i}`) as HTMLInputElement | null)?.click()}
+                            >
+                              {uploadAvatarMutation.isPending ? "Enviando..." : "Carregar imagem"}
+                            </Button>
+                          </div>
+                          <p className="text-[10px] text-slate-500">
+                            Recomendado: 240x240px, JPG/PNG.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Bio</Label>
+                      <Input value={a.bio || ""} onChange={(e) => updateAuthor(i, "bio", e.target.value)} placeholder="Breve descrição" className="h-9" />
+                    </div>
+                    <div className="md:col-span-4 flex justify-end">
+                      <Button variant="outline" onClick={() => removeAuthor(i)} className="text-red-600 border-red-200 hover:bg-red-50">
+                        <X className="w-4 h-4 mr-2" />
+                        Remover
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button onClick={addAuthor} variant="secondary">
+                  <Plus className="w-4 h-4 mr-2" />
+                  Adicionar Autor
+                </Button>
+                <Button onClick={() => saveAuthorsMutation.mutate(authors)} disabled={saveAuthorsMutation.isPending}>
+                  {saveAuthorsMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
+                  Salvar Autores
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={async () => {
+                    try {
+                      const res = await fetch("/api/admin/blog/reassign-authors", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        credentials: "include",
+                      });
+                      const data = await res.json().catch(() => ({}));
+                      if (!res.ok) throw new Error((data as any)?.message || "Falha ao aplicar");
+                      toast({ title: "Autores aplicados!", description: `Posts atualizados: ${(data as any)?.updated ?? 0}` });
+                    } catch (e: any) {
+                      toast({ title: "Erro", description: e?.message || "Falha ao aplicar autores.", variant: "destructive" });
+                    }
+                  }}
+                >
+                  Aplicar aos posts existentes
+                </Button>
               </div>
             </CardContent>
           </Card>

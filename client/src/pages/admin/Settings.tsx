@@ -1,5 +1,5 @@
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect } from "react";
 import AdminLayout from "@/layouts/AdminLayout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
@@ -10,28 +10,9 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Loader2, Key, Bot, Shield, Database, Ruler, Wifi, Plus, X, Globe } from "lucide-react";
+import { Loader2, Key, Bot, Shield, Database, Ruler, Globe } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Switch } from "@/components/ui/switch";
-import { BLOG_CATEGORIES } from "@shared/constants";
-
-interface AutomationSettings {
-  enabled?: boolean;
-  postsPerDay?: number;
-  categoriesMode?: 'ALL' | 'SELECTED';
-  selectedCategories?: string[];
-  tagsMode?: 'ALL' | 'SELECTED';
-  selectedTags?: Record<string, string[]>;
-  sources?: string[];
-  timezone?: string;
-  activeWindowStart?: number;
-  activeWindowEnd?: number;
-  postingMode?: 'SLOTS' | 'INTERVAL';
-  intervalMinSeconds?: number;
-  intervalMaxSeconds?: number;
-}
 
 interface AIProviderConfig {
   provider: "openai" | "openrouter";
@@ -56,14 +37,12 @@ export default function AdminSettings() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [aiConfig, setAiConfig] = useState<AIConfig>(DEFAULT_AI_CONFIG);
-  const [automationConfig, setAutomationConfig] = useState<AutomationSettings>({});
   const [validationStatus, setValidationStatus] = useState<Record<string, { valid: boolean; error?: string }>>({
     primary: { valid: false },
     fallback1: { valid: false },
     fallback2: { valid: false }
   });
   const [isTestingAll, setIsTestingAll] = useState(false);
-  const [authors, setAuthors] = useState<Array<{ name: string; role: string; bio?: string; avatarUrl?: string }>>([]);
   const [serperKey, setSerperKey] = useState<string>("");
 
   const { data: serverAiConfig, isLoading: isLoadingConfig } = useQuery<AIConfig>({
@@ -93,49 +72,6 @@ export default function AdminSettings() {
     }
   });
 
-  const { data: serverAutomationConfig } = useQuery<AutomationSettings | null>({
-    queryKey: ['settings', 'blog_automation'],
-    queryFn: async () => {
-      const res = await fetch("/api/admin/settings/blog_automation");
-      if (res.ok) {
-        const data = await res.json();
-        if (data) return data;
-      }
-      return null;
-    }
-  });
-
-  const { data: automationRules } = useQuery({
-    queryKey: ['blog-automation-rules'],
-    queryFn: async () => {
-      const res = await fetch("/api/admin/blog/automation/rules");
-      if (!res.ok) return null;
-      return res.json();
-    }
-  });
-
-  const { data: automationState } = useQuery<any>({
-    queryKey: ['/api/admin/settings/blog_automation_state'],
-  });
-
-  const { data: dynamicTags } = useQuery<Array<{ tag: string, count: number, categoryId: string }>>({
-    queryKey: ['/api/admin/diagnostics/tags'],
-    queryFn: async () => {
-      const res = await fetch("/api/admin/diagnostics/tags");
-      if (res.ok) return res.json();
-      return [];
-    }
-  });
-
-  const { data: serverAuthors } = useQuery<Array<{ name: string; role: string; bio?: string; avatarUrl?: string }>>({
-    queryKey: ['settings', 'blog_authors'],
-    queryFn: async () => {
-      const res = await fetch("/api/admin/settings/blog_authors");
-      if (res.ok) return res.json();
-      return [];
-    }
-  });
-
   const { data: serverSerper } = useQuery<string>({
     queryKey: ['settings', 'serper_api_key'],
     queryFn: async () => {
@@ -157,38 +93,6 @@ export default function AdminSettings() {
     }
   });
 
-  // Helper to merge default and dynamic tags
-  const getCategoryTags = (catId: string, defaultTags: readonly string[]) => {
-    const dynamic = dynamicTags
-      ?.filter(d => d.categoryId === catId)
-      .map(d => d.tag) || [];
-    
-    // Merge and deduplicate
-    return Array.from(new Set([...defaultTags, ...dynamic]));
-  };
-
-  const [newSource, setNewSource] = useState("");
-
-  const addSource = () => {
-    const currentSources = effectiveAutomation.sources || [];
-    if (newSource && !currentSources.includes(newSource)) {
-      setAutomationConfig(prev => ({
-        ...prev,
-        sources: [...currentSources, newSource]
-      }));
-      setNewSource("");
-      setIsDirty(true);
-    }
-  };
-
-  const removeSource = (source: string) => {
-    setAutomationConfig(prev => ({
-      ...prev,
-      sources: (prev.sources || []).filter(s => s !== source)
-    }));
-    setIsDirty(true);
-  };
-
   const [isDirty, setIsDirty] = useState(false);
 
   useEffect(() => {
@@ -207,39 +111,6 @@ export default function AdminSettings() {
       setValidationStatus(initialStatus);
   }, [serverAiConfig]);
 
-  const automationDefaults = useMemo(() => automationRules?.defaults || {}, [automationRules]);
-  const mergedAutomationSettings = useMemo(() => {
-    return serverAutomationConfig ? { ...automationDefaults, ...serverAutomationConfig } : automationDefaults;
-  }, [serverAutomationConfig, automationDefaults]);
-  const effectiveAutomation = useMemo(() => ({ ...automationDefaults, ...automationConfig }), [automationDefaults, automationConfig]);
-
-  useEffect(() => {
-    if (Object.keys(mergedAutomationSettings).length > 0) {
-      setAutomationConfig(mergedAutomationSettings);
-    }
-  }, [mergedAutomationSettings]);
-
-  useEffect(() => {
-    if (serverAuthors && Array.isArray(serverAuthors)) {
-      setAuthors(serverAuthors);
-    }
-  }, [serverAuthors]);
-
-  useEffect(() => {
-    (async () => {
-      if (authors.length === 0) {
-        try {
-          const res = await fetch("/api/blog/authors");
-          if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data) && data.length > 0) {
-              setAuthors(data);
-            }
-          }
-        } catch {}
-      }
-    })();
-  }, [authors.length]);
   useEffect(() => {
     if (!serperKey) {
       if (serverSerper) {
@@ -267,117 +138,6 @@ export default function AdminSettings() {
     },
     onError: () => {
       toast({ title: "Erro", description: "Não foi possível salvar as configurações.", variant: "destructive" });
-    }
-  });
-
-  const saveAutomationMutation = useMutation({
-    mutationFn: async () => {
-      const payload = {
-        ...automationDefaults,
-        ...(serverAutomationConfig || {}),
-        ...automationConfig
-      };
-      const res = await fetch("/api/admin/settings/blog_automation", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      if (!res.ok) throw new Error("Falha ao salvar configuração");
-      return res.json();
-    },
-    onSuccess: () => {
-      toast({ title: "Configuração Salva!", description: "As configurações de automação foram atualizadas com sucesso." });
-      queryClient.invalidateQueries({ queryKey: ['settings', 'blog_automation'] });
-    },
-    onError: () => {
-      toast({ title: "Erro", description: "Não foi possível salvar as configurações.", variant: "destructive" });
-    }
-  });
-
-  const saveAuthorsMutation = useMutation({
-    mutationFn: async (list: Array<{ name: string; role: string; bio?: string; avatarUrl?: string }>) => {
-      const res = await fetch("/api/admin/settings/blog_authors", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(list)
-      });
-      if (!res.ok) throw new Error("Falha ao salvar autores");
-      return res.json();
-    },
-    onSuccess: () => {
-      toast({ title: "Autores atualizados!", description: "Lista de autores salva com sucesso." });
-      queryClient.invalidateQueries({ queryKey: ['settings', 'blog_authors'] });
-      setIsDirty(false);
-    }
-  });
-
-  const uploadAvatarMutation = useMutation({
-    mutationFn: async ({ index, file }: { index: number; file: File }) => {
-      const toDataUrl = (file: File) =>
-        new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result));
-          reader.onerror = (e) => reject(e);
-          reader.readAsDataURL(file);
-        });
-
-      const dataUrl = await toDataUrl(file);
-
-      const res = await fetch("/api/admin/upload/author-avatar", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fileName: file.name,
-          dataUrl
-        })
-      });
-
-      const text = await res.text();
-
-      if (!res.ok) {
-        let message = "Falha ao enviar imagem";
-        try {
-          const errJson = text ? JSON.parse(text) : null;
-          if (errJson?.message) {
-            message = errJson.message;
-          }
-        } catch {
-          if (text.trim().toLowerCase().startsWith("<!doctype")) {
-            message = "Resposta inválida do servidor (HTML). Recarregue a página ou reinicie o servidor.";
-          }
-        }
-        throw new Error(message);
-      }
-
-      let data: any = null;
-      try {
-        data = text ? JSON.parse(text) : null;
-      } catch {
-        if (text.trim().toLowerCase().startsWith("<!doctype")) {
-          throw new Error("Resposta inválida do servidor (HTML). Recarregue a página ou reinicie o servidor.");
-        }
-        throw new Error("Resposta inesperada do servidor ao enviar imagem.");
-      }
-
-      if (!data?.url) {
-        throw new Error("Servidor não retornou a URL da imagem.");
-      }
-
-      return { index, url: data.url as string };
-    },
-    onSuccess: (result) => {
-      updateAuthor(result.index, "avatarUrl", result.url);
-      toast({
-        title: "Imagem atualizada",
-        description: "Foto do autor atualizada com sucesso."
-      });
-    },
-    onError: (error: any) => {
-      toast({
-        title: "Erro ao enviar",
-        description: error?.message || "Não foi possível enviar a imagem.",
-        variant: "destructive"
-      });
     }
   });
 
@@ -530,30 +290,6 @@ export default function AdminSettings() {
     }
   };
 
-  const updateAutomation = (field: keyof AutomationSettings, value: any) => {
-    setAutomationConfig(prev => ({ ...prev, [field]: value }));
-    setIsDirty(true);
-  };
-
-  const addAuthor = () => {
-    setAuthors(prev => [...prev, { name: "", role: "", bio: "", avatarUrl: "" }]);
-    setIsDirty(true);
-  };
-
-  const removeAuthor = (index: number) => {
-    setAuthors(prev => prev.filter((_, i) => i !== index));
-    setIsDirty(true);
-  };
-
-  const updateAuthor = (index: number, field: 'name' | 'role' | 'bio' | 'avatarUrl', value: string) => {
-    setAuthors(prev => {
-      const next = [...prev];
-      next[index] = { ...next[index], [field]: value };
-      return next;
-    });
-    setIsDirty(true);
-  };
-
   const renderProviderSlot = (slot: keyof AIConfig, title: string, description: string) => {
     const config = aiConfig[slot];
     const status = validationStatus[slot];
@@ -631,14 +367,10 @@ export default function AdminSettings() {
       </div>
 
       <Tabs defaultValue="ia" className="space-y-6">
-        <TabsList className="bg-white border p-1 h-auto grid grid-cols-2 md:grid-cols-5 gap-2">
+        <TabsList className="bg-white border p-1 h-auto grid grid-cols-2 md:grid-cols-4 gap-2">
           <TabsTrigger value="ia" className="data-[state=active]:bg-blue-50 data-[state=active]:text-blue-700 py-2">
             <Bot className="w-4 h-4 mr-2" />
             Inteligência Artificial
-          </TabsTrigger>
-          <TabsTrigger value="automacao" className="data-[state=active]:bg-orange-50 data-[state=active]:text-orange-700 py-2">
-            <Wifi className="w-4 h-4 mr-2" />
-            Automação Blog
           </TabsTrigger>
           <TabsTrigger value="politica" className="data-[state=active]:bg-purple-50 data-[state=active]:text-purple-700 py-2">
             <Shield className="w-4 h-4 mr-2" />
@@ -747,340 +479,6 @@ export default function AdminSettings() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="automacao" className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-500">
-          <Card className="border-orange-100 shadow-sm">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-orange-800">
-                <Wifi className="w-5 h-5" />
-                Piloto Automático de Conteúdo
-              </CardTitle>
-              <CardDescription>
-                Configure a geração e publicação automática de posts para o blog.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6">
-              
-              <div className="flex items-center justify-between p-4 bg-slate-50 rounded-lg border">
-                <div className="space-y-0.5">
-                  <Label className="text-base">Ativar Automação</Label>
-                  <p className="text-sm text-slate-500">
-                    Habilita o agendamento automático de posts.
-                  </p>
-                </div>
-                <Switch 
-                    checked={!!effectiveAutomation.enabled}
-                    onCheckedChange={(checked) => updateAutomation('enabled', checked)}
-                />
-              </div>
-
-              {/* Sources */}
-              <div className="space-y-4 border p-4 rounded-lg">
-                <div className="flex flex-col space-y-2">
-                    <h3 className="text-base font-semibold">Fontes de Conteúdo (Referências)</h3>
-                    <p className="text-sm text-slate-500">
-                    Adicione URLs de sites confiáveis para o "Editor Chefe" usar como base de pesquisa.
-                    </p>
-                </div>
-                
-                <div className="flex gap-2">
-                  <Input 
-                    placeholder="https://exemplo.com/blog" 
-                    value={newSource}
-                    onChange={(e) => setNewSource(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && addSource()}
-                    disabled={!effectiveAutomation.enabled}
-                  />
-                  <Button onClick={addSource} disabled={!effectiveAutomation.enabled || !newSource} variant="outline">
-                    <Plus className="h-4 w-4 mr-2" /> Adicionar
-                  </Button>
-                </div>
-
-                <div className="flex flex-wrap gap-2 mt-2 min-h-[40px] p-2 bg-slate-50 rounded border border-dashed">
-                  {(effectiveAutomation.sources || []).length === 0 && (
-                    <span className="text-sm text-slate-400 italic flex items-center h-full">Nenhuma fonte específica configurada (usará conhecimento geral).</span>
-                  )}
-                  {(effectiveAutomation.sources || []).map((source: string) => (
-                    <Badge key={source} variant="secondary" className="pl-2 pr-1 py-1 flex items-center gap-1 bg-white border">
-                      <span className="truncate max-w-[200px] text-xs">{source}</span>
-                      <Button 
-                        variant="ghost" 
-                        size="icon" 
-                        className="h-4 w-4 rounded-full hover:bg-red-50 hover:text-red-500"
-                        onClick={() => removeSource(source)}
-                      >
-                        <X className="h-3 w-3" />
-                      </Button>
-                    </Badge>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between p-4 bg-slate-50 rounded-lg border">
-                <div className="space-y-0.5">
-                  <Label className="text-base">Frequência de Postagem</Label>
-                  <p className="text-sm text-slate-500">
-                    Quantidade de posts por dia (1 a 12).
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                    <Input 
-                        type="number" 
-                        min={1} 
-                        max={12} 
-                        className="w-20 text-center" 
-                        value={effectiveAutomation.postsPerDay ?? 1}
-                        onChange={(e) => updateAutomation('postsPerDay', parseInt(e.target.value) || 1)}
-                    />
-                    <span className="text-sm text-slate-500">posts/dia</span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                {/* Categorias */}
-                <div className="space-y-4 border p-4 rounded-lg">
-                    <div className="flex items-center justify-between">
-                        <Label>Modo de Categorias</Label>
-                        <Select 
-                            value={effectiveAutomation.categoriesMode} 
-                            onValueChange={(val: 'ALL' | 'SELECTED') => updateAutomation('categoriesMode', val)}
-                        >
-                            <SelectTrigger className="w-[140px]">
-                                <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="ALL">Todas</SelectItem>
-                                <SelectItem value="SELECTED">Selecionadas</SelectItem>
-                            </SelectContent>
-                        </Select>
-                    </div>
-                    
-                    {effectiveAutomation.categoriesMode === 'SELECTED' && (
-                        <div className="space-y-2 mt-2 max-h-48 overflow-y-auto p-2 bg-slate-50 rounded border">
-                            {BLOG_CATEGORIES.map(cat => (
-                                <div key={cat.id} className="flex items-center space-x-2">
-                                    <Checkbox 
-                                        id={`cat-${cat.id}`}
-                                        checked={(effectiveAutomation.selectedCategories || []).includes(cat.id)}
-                                        onCheckedChange={(checked) => {
-                                            const current = effectiveAutomation.selectedCategories || [];
-                                            const newSelected = checked 
-                                                ? [...current, cat.id]
-                                                : current.filter((id: string) => id !== cat.id);
-                                            updateAutomation('selectedCategories', newSelected);
-                                        }}
-                                    />
-                                    <label htmlFor={`cat-${cat.id}`} className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 cursor-pointer">
-                                        {cat.label}
-                                    </label>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                </div>
-
-                {/* Tags */}
-                <div className="space-y-4 border p-4 rounded-lg">
-                    <div className="flex items-center justify-between">
-                        <Label>Modo de Tags</Label>
-                        <Select 
-                            value={effectiveAutomation.tagsMode} 
-                            onValueChange={(val: 'ALL' | 'SELECTED') => updateAutomation('tagsMode', val)}
-                        >
-                            <SelectTrigger className="w-[140px]">
-                                <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="ALL">Todas</SelectItem>
-                                <SelectItem value="SELECTED">Selecionadas</SelectItem>
-                            </SelectContent>
-                        </Select>
-                    </div>
-
-                    {effectiveAutomation.tagsMode === 'SELECTED' && (
-                        <div className="space-y-2 mt-2 max-h-48 overflow-y-auto p-2 bg-slate-50 rounded border">
-                            <p className="text-xs text-slate-500 mb-2">Selecione tags específicas por categoria:</p>
-                            {BLOG_CATEGORIES.filter(c => effectiveAutomation.categoriesMode === 'ALL' || (effectiveAutomation.selectedCategories || []).includes(c.id)).map(cat => (
-                                <div key={cat.id} className="mb-3">
-                                    <p className="text-xs font-bold text-slate-700 mb-1">{cat.label}</p>
-                                    <div className="pl-2 space-y-1">
-                                        {cat.defaultTags.map(tag => (
-                                            <div key={`${cat.id}-${tag}`} className="flex items-center space-x-2">
-                                                <Checkbox 
-                                                    id={`tag-${cat.id}-${tag}`}
-                                                    checked={effectiveAutomation.selectedTags?.[cat.id]?.includes(tag)}
-                                                    onCheckedChange={(checked) => {
-                                                        const currentTags = effectiveAutomation.selectedTags?.[cat.id] || [];
-                                                        const newTags = checked 
-                                                            ? [...currentTags, tag]
-                                                            : currentTags.filter((t: string) => t !== tag);
-                                                        
-                                                        updateAutomation('selectedTags', {
-                                                            ...(effectiveAutomation.selectedTags || {}),
-                                                            [cat.id]: newTags
-                                                        });
-                                                    }}
-                                                />
-                                                <label htmlFor={`tag-${cat.id}-${tag}`} className="text-xs leading-none cursor-pointer">
-                                                    {tag}
-                                                </label>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between p-4 bg-slate-50 rounded-lg border">
-                  <div className="space-y-0.5">
-                      <Label>Fuso Horário</Label>
-                      <p className="text-xs text-slate-500">Fixo para agendamento correto.</p>
-                  </div>
-                  <Badge variant="outline">{effectiveAutomation.timezone}</Badge>
-              </div>
-
-              <div className="flex justify-end pt-4">
-                <Button 
-                  onClick={() => saveAutomationMutation.mutate()} 
-                  disabled={saveAutomationMutation.isPending}
-                  className="w-full md:w-auto bg-orange-600 hover:bg-orange-700"
-                >
-                  {saveAutomationMutation.isPending ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Salvando...
-                    </>
-                  ) : (
-                    <>
-                      <Database className="mr-2 h-4 w-4" />
-                      Salvar Automação
-                    </>
-                  )}
-                </Button>
-              </div>
-
-            </CardContent>
-          </Card>
-          <Card className="border-emerald-100 shadow-sm">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-emerald-800">
-                <Database className="w-5 h-5" />
-                Autores do Blog
-              </CardTitle>
-              <CardDescription>Gerencie nome, função, bio e foto dos autores.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {authors.length === 0 && (
-                <div className="text-sm text-slate-500">Nenhum autor cadastrado.</div>
-              )}
-              <div className="space-y-3">
-                {authors.map((a, i) => (
-                  <div key={i} className="p-4 border rounded-lg bg-slate-50 grid grid-cols-1 md:grid-cols-4 gap-3">
-                    <div className="space-y-1">
-                      <Label className="text-xs">Nome</Label>
-                      <Input value={a.name} onChange={(e) => updateAuthor(i, 'name', e.target.value)} placeholder="Ex.: Marina Duarte" className="h-9" />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-xs">Função</Label>
-                      <Input value={a.role} onChange={(e) => updateAuthor(i, 'role', e.target.value)} placeholder="Ex.: SEO Técnico" className="h-9" />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-xs">Foto do Autor</Label>
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-full bg-slate-200 overflow-hidden flex items-center justify-center text-xs text-slate-500">
-                          {a.avatarUrl ? (
-                            <img
-                              src={a.avatarUrl}
-                              alt={a.name || "Autor"}
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            "Sem foto"
-                          )}
-                        </div>
-                        <div className="flex-1 flex flex-col gap-1">
-                          <Input
-                            value={a.avatarUrl || ""}
-                            onChange={(e) => updateAuthor(i, "avatarUrl", e.target.value)}
-                            placeholder="https://... ou use o upload"
-                            className="h-9"
-                          />
-                          <div className="flex items-center gap-2">
-                            <input
-                              id={`avatar-file-${i}`}
-                              type="file"
-                              accept="image/*"
-                              className="hidden"
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                if (file) {
-                                  uploadAvatarMutation.mutate({ index: i, file });
-                                  e.target.value = "";
-                                }
-                              }}
-                            />
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="h-8"
-                              disabled={uploadAvatarMutation.isPending}
-                              onClick={() => {
-                                const input = document.getElementById(`avatar-file-${i}`) as HTMLInputElement | null;
-                                input?.click();
-                              }}
-                            >
-                              {uploadAvatarMutation.isPending ? "Enviando..." : "Carregar imagem"}
-                            </Button>
-                          </div>
-                          <p className="text-[10px] text-slate-500">
-                            Tamanho recomendado: 240x240px, formato JPG ou PNG, fundo neutro.
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-xs">Bio</Label>
-                      <Input value={a.bio || ""} onChange={(e) => updateAuthor(i, 'bio', e.target.value)} placeholder="Breve descrição" className="h-9" />
-                    </div>
-                    <div className="md:col-span-4 flex justify-end">
-                      <Button variant="outline" onClick={() => removeAuthor(i)} className="text-red-600 border-red-200 hover:bg-red-50">
-                        <X className="w-4 h-4 mr-2" />
-                        Remover
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div className="flex items-center gap-2">
-                <Button onClick={addAuthor} variant="secondary">
-                  <Plus className="w-4 h-4 mr-2" />
-                  Adicionar Autor
-                </Button>
-                <Button onClick={() => saveAuthorsMutation.mutate(authors)} disabled={saveAuthorsMutation.isPending}>
-                  Salvar Autores
-                </Button>
-                <Button 
-                  variant="outline" 
-                  onClick={async () => {
-                    try {
-                      const res = await fetch("/api/admin/blog/reassign-authors", { method: "POST", headers: { "Content-Type": "application/json" } });
-                      const data = await res.json();
-                      if (!res.ok) throw new Error(data?.message || "Falha ao aplicar");
-                      toast({ title: "Autores aplicados!", description: `Posts atualizados: ${data.updated}` });
-                    } catch (e:any) {
-                      toast({ title: "Erro", description: e.message, variant: "destructive" });
-                    }
-                  }}
-                >
-                  Aplicar aos posts existentes
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
 
         <TabsContent value="politica" className="animate-in fade-in slide-in-from-bottom-2 duration-500">
           <Card>
