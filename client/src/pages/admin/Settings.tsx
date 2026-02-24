@@ -2,15 +2,13 @@
 import { useState, useEffect } from "react";
 import AdminLayout from "@/layouts/AdminLayout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Separator } from "@/components/ui/separator";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Loader2, Key, Bot, Shield, Database, Ruler, Globe } from "lucide-react";
+import { Loader2, Key, Bot, Globe } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 
@@ -366,27 +364,7 @@ export default function AdminSettings() {
         <p className="text-slate-500 mt-2">Regras de negócio, integrações e políticas.</p>
       </div>
 
-      <Tabs defaultValue="ia" className="space-y-6">
-        <TabsList className="bg-white border p-1 h-auto grid grid-cols-2 md:grid-cols-4 gap-2">
-          <TabsTrigger value="ia" className="data-[state=active]:bg-blue-50 data-[state=active]:text-blue-700 py-2">
-            <Bot className="w-4 h-4 mr-2" />
-            Inteligência Artificial
-          </TabsTrigger>
-          <TabsTrigger value="politica" className="data-[state=active]:bg-purple-50 data-[state=active]:text-purple-700 py-2">
-            <Shield className="w-4 h-4 mr-2" />
-            Políticas & Privacidade
-          </TabsTrigger>
-          <TabsTrigger value="campos" className="data-[state=active]:bg-emerald-50 data-[state=active]:text-emerald-700 py-2">
-            <Database className="w-4 h-4 mr-2" />
-            Campos Coletados
-          </TabsTrigger>
-          <TabsTrigger value="criterios" className="data-[state=active]:bg-amber-50 data-[state=active]:text-amber-700 py-2">
-            <Ruler className="w-4 h-4 mr-2" />
-            Critérios de Score
-          </TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="ia" className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-500">
+      <div className="space-y-6">
           <Card className="border-blue-100 shadow-sm">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-blue-800">
@@ -477,82 +455,7 @@ export default function AdminSettings() {
               <p className="text-xs text-slate-500">Usado para imagens do blog com filtro de domínios seguros.</p>
             </CardContent>
           </Card>
-        </TabsContent>
-
-
-        <TabsContent value="politica" className="animate-in fade-in slide-in-from-bottom-2 duration-500">
-          <Card>
-            <CardHeader>
-              <CardTitle>Política de Privacidade & Dados</CardTitle>
-              <CardDescription>Como os dados dos diagnósticos são tratados.</CardDescription>
-            </CardHeader>
-            <CardContent className="prose prose-sm max-w-none text-slate-600">
-              <p>
-                O sistema utiliza apenas dados publicamente acessíveis (HTML da página) para gerar os diagnósticos.
-                Nenhuma invasão ou acesso a dados privados (banco de dados, logins) é realizado.
-              </p>
-              <p>
-                Ao utilizar a ferramenta de diagnóstico, o usuário concorda implicitamente que a URL submetida será analisada
-                por nossos bots para fins de geração de relatório de melhorias.
-              </p>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="campos" className="animate-in fade-in slide-in-from-bottom-2 duration-500">
-          <Card>
-            <CardHeader>
-              <CardTitle>Campos Coletados</CardTitle>
-              <CardDescription>Lista técnica de dados extraídos.</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <ul className="list-disc pl-5 space-y-1 text-sm text-slate-700">
-                <li>Meta Tags (Title, Description, Robots)</li>
-                <li>Estrutura de Cabeçalhos (H1, H2)</li>
-                <li>Links Externos e Internos</li>
-                <li>Tags de Analytics (GA4, GTM, Pixel, Ads)</li>
-                <li>Informações de Contato Públicas (Tel, Email, WhatsApp Link)</li>
-                <li>Tecnologias de CMS (WordPress, Wix, etc.)</li>
-                <li>Performance Básica (Tamanho da página, Imagens)</li>
-              </ul>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="criterios" className="animate-in fade-in slide-in-from-bottom-2 duration-500">
-          <Card>
-            <CardHeader>
-              <CardTitle>Critérios de Score</CardTitle>
-              <CardDescription>Como a nota final é calculada.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div>
-                <h4 className="font-bold text-sm">Nota Global (0-100)</h4>
-                <p className="text-sm text-slate-600">Média ponderada dos 4 pilares abaixo com pesos fixos.</p>
-              </div>
-              <Separator />
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <h5 className="font-semibold text-sm">1. Conversão (30%)</h5>
-                  <p className="text-xs text-slate-500">Presença de WhatsApp, Formulários, CTAs claros, Gatilhos mentais.</p>
-                </div>
-                <div>
-                  <h5 className="font-semibold text-sm">2. Experiência (15%)</h5>
-                  <p className="text-xs text-slate-500">Foco do usuário, ausência de distrações (links externos), uso de imagens com Alt.</p>
-                </div>
-                <div>
-                  <h5 className="font-semibold text-sm">3. Visibilidade (SEO) (35%)</h5>
-                  <p className="text-xs text-slate-500">Tags de título, descrição, sitemap, blog, HTTPS.</p>
-                </div>
-                <div>
-                  <h5 className="font-semibold text-sm">4. Estrutura & Tecnologia (20%)</h5>
-                  <p className="text-xs text-slate-500">CMS robusto, Viewport mobile, Canonical, Hreflang e bônus conforme stack detectada (Astro &gt; Next/Nuxt &gt; Webflow/Framer/Shopify &gt; WordPress &gt; builders).</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
+      </div>
     </AdminLayout>
   );
 }
