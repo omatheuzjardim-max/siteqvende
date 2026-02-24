@@ -216,6 +216,9 @@ export default function BlogEdit() {
       }
       if (!seo || typeof seo !== "object") return {};
       const { postQuality: _pq, ...rest } = seo;
+      if (!rest.focusKeyphraseOverride && persistedPostQuality?.focusKeyphrase) {
+        rest.focusKeyphraseOverride = persistedPostQuality.focusKeyphrase;
+      }
       return rest;
     })();
     return {
@@ -244,6 +247,7 @@ export default function BlogEdit() {
     (formData as any).coverImageAlt,
     (formData as any).canonicalPath,
     formData.seoParams,
+    persistedPostQuality?.focusKeyphrase,
     internalLinksInput,
   ]);
 

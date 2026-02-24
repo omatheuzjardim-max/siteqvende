@@ -27,11 +27,26 @@ export interface UnsplashImage {
   };
 }
 
+function normalizeImageUrlKey(url?: string) {
+  if (!url) return "";
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`.toLowerCase();
+  } catch {
+    return String(url).split("?")[0].split("#")[0].toLowerCase();
+  }
+}
+
 /**
  * Searches for a high-quality, relevant image on Unsplash
  * Enforces landscape orientation and content filtering
  */
-export async function searchUnsplashImage(query: string, tags: string[] = []): Promise<UnsplashImage | null> {
+export async function searchUnsplashImage(
+  query: string,
+  tags: string[] = [],
+  options?: { excludeUrls?: string[] }
+): Promise<UnsplashImage | null> {
+  const excluded = new Set((options?.excludeUrls || []).map(normalizeImageUrlKey).filter(Boolean));
   if (!unsplash) {
     console.warn("Unsplash API Key not found. Using fallback.");
     return getFallbackImage(query);
@@ -62,7 +77,11 @@ export async function searchUnsplashImage(query: string, tags: string[] = []): P
 
     // Pick the most relevant (usually first, but we can randomize slightly to avoid same image for same query over time if cached)
     // For now, pick the first one.
-    const photo = photos[0];
+    const photo = photos.find((p) => !excluded.has(normalizeImageUrlKey(p.urls?.regular))) || (excluded.size === 0 ? photos[0] : null);
+    if (!photo) {
+      console.log('Unsplash: only excluded photos found for:', searchTerms);
+      return null;
+    }
 
     return {
       url: photo.urls.regular,

@@ -39,6 +39,13 @@ export const BLOG_CATEGORIES = [
 
 export type BlogCategory = typeof BLOG_CATEGORIES[number]['id'];
 
+export const BLOG_POST_STATUSES = [
+  { id: "draft", label: "Rascunho" },
+  { id: "review", label: "Em Revisão" },
+  { id: "published", label: "Publicado" },
+  { id: "scheduled", label: "Agendado" },
+] as const;
+
 export const CONTENT_FOCUS_EXAMPLES: Record<string, string[]> = {
   conversao: ["Como criar CTAs que vendem", "Erro no botão WhatsApp"],
   tecnologia: ["Por que seu site Wix não rankeia", "Vantagens do Next.js"],

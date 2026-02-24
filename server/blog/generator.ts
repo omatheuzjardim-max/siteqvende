@@ -16,7 +16,8 @@ export interface GenerateParams {
   targetTag?: string; // New: Specific tag focus
   ctaContext?: string; // New: Context for the CTA
   sources: string[];
-  existingPosts?: string[]; // Slugs or Titles to avoid linking to self? No, this is for context.
+  existingPosts?: string[]; // legacy slug-only list
+  existingPostCatalog?: Array<{ slug: string; title: string }>; // richer context for internal links
 }
 
 export interface GeneratedPost {
@@ -24,8 +25,10 @@ export interface GeneratedPost {
   slug: string;
   content: string; // HTML
   contentJson: any; // Structured blocks
+  excerpt?: string;
   metaTitle: string;
   metaDescription: string;
+  canonicalPath?: string;
   coverImage?: string; // New
   sourceRefs: { url: string; title: string; accessDate: string }[];
   relatedSlugs?: string[];
@@ -34,7 +37,7 @@ export interface GeneratedPost {
   unsplashResult?: any;
 }
 
-function buildRelatedSlugsFallback(topic: string, existingSlugs: string[] = [], currentSlug?: string): string[] {
+export function buildRelatedSlugsFallback(topic: string, existingSlugs: string[] = [], currentSlug?: string): string[] {
   const normalize = (s: string) =>
     String(s || "")
       .toLowerCase()
@@ -61,7 +64,7 @@ function buildRelatedSlugsFallback(topic: string, existingSlugs: string[] = [], 
     .map((x) => x.slug);
 }
 
-function sanitizeRelatedSlugs(candidate: any, existingSlugs: string[] = [], currentSlug?: string, topic?: string): string[] {
+export function sanitizeRelatedSlugs(candidate: any, existingSlugs: string[] = [], currentSlug?: string, topic?: string): string[] {
   const available = new Set((existingSlugs || []).map((s) => String(s || "").trim()).filter(Boolean));
   const current = String(currentSlug || "").trim();
   const raw = Array.isArray(candidate) ? candidate : [];
@@ -73,6 +76,22 @@ function sanitizeRelatedSlugs(candidate: any, existingSlugs: string[] = [], curr
   const unique = Array.from(new Set(cleaned)).slice(0, 8);
   if (unique.length > 0) return unique;
   return buildRelatedSlugsFallback(topic || "", existingSlugs, currentSlug);
+}
+
+export function estimateReadingTimeFromHtml(html: string): string {
+  const text = cheerio.load(html || "")("body").text().replace(/\s+/g, " ").trim();
+  const words = text ? text.split(" ").filter(Boolean).length : 0;
+  const minutes = Math.max(1, Math.ceil(words / 200));
+  return `${minutes} min`;
+}
+
+export function deriveExcerptFromHtml(html: string, fallbackMeta = "", maxLen = 220): string {
+  const $ = cheerio.load(html || "");
+  const firstParagraph = $("p").first().text().replace(/\s+/g, " ").trim();
+  const text = (firstParagraph || $("body").text()).replace(/\s+/g, " ").trim();
+  const base = text || String(fallbackMeta || "").trim();
+  if (!base) return "";
+  return base.length > maxLen ? `${base.slice(0, maxLen - 3).trim()}...` : base;
 }
 
 export interface CoverImageResolution {
@@ -740,9 +759,11 @@ export const SYSTEM_PROMPT_TEMPLATE = `
     Retorne APENAS JSON:
     {
       "htmlContent": "...",
+      "excerpt": "...", // resumo curto para card/lista (120-220 chars)
       "metaTitle": "...", 
       "metaDescription": "...",
       "slug": "...",
+      "canonicalPath": "/blog/seu-slug",
       "imageBrief": {
         "style": "...",
         "subject": "...",
@@ -783,8 +804,17 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
     .replace("{{ctaContext}}", params.ctaContext || "Nossos serviços de tecnologia e marketing.")
     .replace("{{targetTag}}", params.targetTag || params.category);
 
+  const existingCatalog = (params.existingPostCatalog && params.existingPostCatalog.length > 0)
+    ? params.existingPostCatalog
+    : (params.existingPosts || []).map((slug) => ({ slug, title: slug }));
+
   const userPrompt = `
     Escreva sobre: ${params.topic}.
+    
+    CONTEXTO DA POSTAGEM:
+    - Categoria: ${params.category}
+    - Tag principal (foco): ${params.targetTag || params.category}
+    - Objetivo comercial / CTA: ${params.ctaContext || "Nossos serviços de tecnologia e marketing."}
     
     FONTES DE PESQUISA (PRIORIDADE MÁXIMA):
     As informações abaixo devem ser a base principal do artigo. Use seu conhecimento geral apenas para conectar os pontos, formatar ou preencher lacunas óbvias. NÃO contradiga as fontes.
@@ -793,15 +823,19 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
     ${s.text.substring(0, 2500)}...
     `).join("\n\n")}
 
-    LINKS INTERNOS DISPONÍVEIS (SLUGS REAIS JÁ EXISTENTES NO BLOG):
-    ${params.existingPosts && params.existingPosts.length
-      ? params.existingPosts.slice(0, 120).join(", ")
+    POSTS EXISTENTES PARA LINKAGEM INTERNA (slug -> título):
+    ${existingCatalog.length
+      ? existingCatalog.slice(0, 120).map((p) => `- ${p.slug} -> ${p.title}`).join("\n")
       : "(nenhum ainda)"}
 
     Regra obrigatória para "relatedSlugs":
     - Retorne de 3 a 6 slugs SOMENTE da lista acima.
     - Não invente slugs.
     - Escolha apenas links realmente relacionados ao tema.
+    
+    Regras extras de metadados:
+    - Gere "excerpt" diferente de "metaDescription" quando possível (mais natural para card/lista).
+    - Gere "canonicalPath" no formato "/blog/{slug}".
   `;
 
   // 3. First Pass Generation
@@ -812,7 +846,7 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
 
   result.relatedSlugs = sanitizeRelatedSlugs(
     result.relatedSlugs,
-    params.existingPosts || [],
+    existingCatalog.map((p) => p.slug),
     result.slug,
     result.metaTitle || params.topic
   );
@@ -867,7 +901,7 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
           result = fixedResult; // Accept fixes
           result.relatedSlugs = sanitizeRelatedSlugs(
             result.relatedSlugs,
-            params.existingPosts || [],
+            existingCatalog.map((p) => p.slug),
             result.slug,
             result.metaTitle || params.topic
           );
@@ -880,7 +914,7 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
           if (fixedResult.relatedSlugs) {
             result.relatedSlugs = sanitizeRelatedSlugs(
               fixedResult.relatedSlugs,
-              params.existingPosts || [],
+              existingCatalog.map((p) => p.slug),
               result.slug,
               (fixedResult.metaTitle || result.metaTitle || params.topic)
             );
@@ -910,8 +944,10 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
     slug: result.slug || params.topic.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
     content: result.htmlContent || "", // Ensure content is never undefined
     contentJson: {}, // Parsing HTML to blocks could be done here if needed
+    excerpt: result.excerpt,
     metaTitle: result.metaTitle,
     metaDescription: result.metaDescription,
+    canonicalPath: result.canonicalPath,
     coverImage: coverImage, 
     sourceRefs,
     relatedSlugs: result.relatedSlugs || [],

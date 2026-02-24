@@ -28,7 +28,7 @@ export interface PostQualityReport {
   version: 1;
   computedAt: string;
   focusKeyphrase: string;
-  focusKeyphraseSource: "targetTag" | "title" | "category" | "fallback";
+  focusKeyphraseSource: "override" | "targetTag" | "title" | "category" | "fallback";
   scores: {
     final: number;
     seo: number;
@@ -142,6 +142,9 @@ function parseSeoParams(value: any): SeoParamsLike {
 }
 
 function deriveFocusKeyphrase(post: Partial<BlogPost>, seo: SeoParamsLike): { keyphrase: string; source: PostQualityReport["focusKeyphraseSource"] } {
+  const override = String(seo?.focusKeyphraseOverride || "").trim();
+  if (override) return { keyphrase: override, source: "override" };
+
   const targetTag = String(seo?.targetTag || "").trim();
   if (targetTag) return { keyphrase: targetTag, source: "targetTag" };
 

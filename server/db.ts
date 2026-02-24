@@ -21,17 +21,23 @@ if (process.env.DATABASE_URL) {
   // Ensure the directory exists or just use root
   const dbPath = path.join(process.cwd(), "sqlite.db");
   const sqlite = new Database(dbPath);
-  const table = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='diagnostic_results'").get();
-  if (table) {
-    const cols = sqlite.prepare("PRAGMA table_info(diagnostic_results)").all().map((c: any) => c.name);
-    const addCol = (name: string, type: string) => {
-      if (!cols.includes(name)) {
-        sqlite.prepare(`ALTER TABLE diagnostic_results ADD COLUMN ${name} ${type}`).run();
-      }
-    };
-    addCol("pdf_url", "TEXT");
-    addCol("pdf_generated_at", "INTEGER");
-  }
+  const ensureSqliteColumn = (tableName: string, columnName: string, type: string) => {
+    const table = sqlite
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name = ?")
+      .get(tableName);
+    if (!table) return;
+    const cols = sqlite.prepare(`PRAGMA table_info(${tableName})`).all().map((c: any) => c.name);
+    if (!cols.includes(columnName)) {
+      sqlite.prepare(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${type}`).run();
+      console.log(`[SQLite] Auto-added missing column ${tableName}.${columnName}`);
+    }
+  };
+
+  // Lightweight local schema drift fixes (SQLite fallback only).
+  ensureSqliteColumn("diagnostic_results", "pdf_url", "TEXT");
+  ensureSqliteColumn("diagnostic_results", "pdf_generated_at", "INTEGER");
+  ensureSqliteColumn("blog_posts", "cover_image_alt", "TEXT");
+
   dbInstance = drizzleSqlite(sqlite, { schema });
 }
 
