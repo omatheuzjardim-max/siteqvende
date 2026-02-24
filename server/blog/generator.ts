@@ -37,6 +37,104 @@ export interface GeneratedPost {
   unsplashResult?: any;
 }
 
+type QualityFieldLite = {
+  id: string;
+  label: string;
+  score: number;
+  maxScore: number;
+  status: "pass" | "warn" | "fail";
+  checks: Array<{ id: string; label: string; status: "pass" | "warn" | "fail"; message: string }>;
+};
+
+type PostQualityLite = {
+  focusKeyphrase: string;
+  scores: { final: number; seo: number; readability: number };
+  fieldScores: Record<string, QualityFieldLite>;
+};
+
+const SCORE_GUIDED_FIELD_THRESHOLDS: Record<string, number> = {
+  title: 75,
+  metaTitle: 80,
+  metaDescription: 80,
+  slug: 75,
+  canonicalPath: 75,
+  excerpt: 70,
+  content: 70,
+  internalLinks: 70,
+  readability: 65,
+};
+
+const SCORE_GUIDED_FIELD_ORDER = [
+  "metaTitle",
+  "metaDescription",
+  "slug",
+  "canonicalPath",
+  "excerpt",
+  "internalLinks",
+  "content",
+  "readability",
+];
+
+async function evaluatePostQualityForGeneratedDraft(payload: any): Promise<PostQualityLite | null> {
+  try {
+    // Dynamic import avoids a static circular dependency:
+    // postQuality.ts imports assessCoverImageRelevance from this module.
+    const mod = await import("./postQuality");
+    const report = mod.evaluatePostQuality(payload) as PostQualityLite;
+    return report;
+  } catch (error) {
+    console.warn("[Generator] Could not evaluate post quality for score-guided review:", error);
+    return null;
+  }
+}
+
+function toNormalizedFieldScore(field?: QualityFieldLite | null): number {
+  if (!field) return 0;
+  return Math.round((field.score / Math.max(1, field.maxScore)) * 100);
+}
+
+function pickScoreGuidedTargets(quality: PostQualityLite | null): Array<{
+  id: string;
+  label: string;
+  score: number;
+  threshold: number;
+  status: "pass" | "warn" | "fail";
+  failedChecks: string[];
+  warnedChecks: string[];
+}> {
+  if (!quality?.fieldScores) return [];
+
+  const targets = SCORE_GUIDED_FIELD_ORDER.map((id) => {
+    const field = quality.fieldScores[id];
+    if (!field) return null;
+    const score = toNormalizedFieldScore(field);
+    const threshold = SCORE_GUIDED_FIELD_THRESHOLDS[id] ?? 70;
+    const failedChecks = field.checks.filter((c) => c.status === "fail").map((c) => c.message);
+    const warnedChecks = field.checks.filter((c) => c.status === "warn").map((c) => c.message);
+    const shouldReview = score < threshold || field.status !== "pass";
+    if (!shouldReview) return null;
+    return {
+      id,
+      label: field.label,
+      score,
+      threshold,
+      status: field.status,
+      failedChecks,
+      warnedChecks,
+    };
+  }).filter(Boolean) as Array<{
+    id: string;
+    label: string;
+    score: number;
+    threshold: number;
+    status: "pass" | "warn" | "fail";
+    failedChecks: string[];
+    warnedChecks: string[];
+  }>;
+
+  return targets;
+}
+
 export function buildRelatedSlugsFallback(topic: string, existingSlugs: string[] = [], currentSlug?: string): string[] {
   const normalize = (s: string) =>
     String(s || "")
@@ -921,6 +1019,116 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
           }
       }
     }
+  }
+
+  // 4.1 Score-Guided Review (Phase 2.1)
+  // Uses backend postQuality field scores (Yoast-like checks) to coach the AI on weak inputs.
+  try {
+    const draftForQuality = {
+      title: result.metaTitle || params.topic,
+      slug: result.slug || "",
+      category: params.category,
+      content: result.htmlContent || "",
+      excerpt: result.excerpt || "",
+      metaTitle: result.metaTitle || "",
+      metaDescription: result.metaDescription || "",
+      canonicalPath: result.canonicalPath || "",
+      internalLinks: Array.isArray(result.relatedSlugs) ? result.relatedSlugs : [],
+      seoParams: {
+        targetTag: params.targetTag || params.category,
+        imageBrief: result.imageBrief,
+      },
+    };
+
+    const qualityBeforeScoreReview = await evaluatePostQualityForGeneratedDraft(draftForQuality);
+    const scoreTargets = pickScoreGuidedTargets(qualityBeforeScoreReview);
+    const highPriorityTargets = scoreTargets.filter((t) => t.id !== "readability" || t.score < 55);
+
+    if (highPriorityTargets.length > 0) {
+      console.log(
+        "[Editor Chefe][Score Review] Targets:",
+        highPriorityTargets.map((t) => `${t.id}:${t.score}<${t.threshold}`).join(", ")
+      );
+
+      const scoreGuidedPrompt = `
+        O artigo abaixo já foi gerado e precisa de uma revisão fina orientada por score (campo a campo).
+
+        JSON ATUAL GERADO (base):
+        ${JSON.stringify(result)}
+
+        TEMA:
+        - Tópico: ${params.topic}
+        - Categoria: ${params.category}
+        - Tag principal: ${params.targetTag || params.category}
+        - Termo foco avaliado: ${qualityBeforeScoreReview?.focusKeyphrase || "(não definido)"}
+
+        CAMPOS COM NOTA ABAIXO DO LIMITE (corrigir APENAS estes, preservando o restante):
+        ${highPriorityTargets.map((t) => {
+          const problems = [...t.failedChecks.slice(0, 3), ...t.warnedChecks.slice(0, 2)];
+          return `- ${t.label} [${t.id}] score ${t.score}/100 (alvo >= ${t.threshold})
+  Problemas:
+  ${problems.length ? problems.map((p) => `  • ${p}`).join("\n") : "  • Melhorar clareza e aderência ao termo foco"}`;
+        }).join("\n")}
+
+        REGRAS:
+        - Preserve a estrutura geral, o conteúdo bom e os campos já fortes.
+        - Preserve "imageBrief" e "relatedSlugs" se estiverem coerentes.
+        - Não invente slugs em "relatedSlugs" (apenas ajuste se necessário).
+        - Se o problema for de metadados, priorize corrigir metadados antes de reescrever HTML.
+        - Reescreva HTML somente se necessário para melhorar Conteúdo/Estrutura/Links internos/Legibilidade.
+        - Retorne o JSON COMPLETO corrigido (mesmo formato original).
+      `;
+
+      let scoreFix = await callAI(systemPrompt, scoreGuidedPrompt);
+      let scoreFixedResult = parseJson(scoreFix.content);
+
+      if (scoreFixedResult) {
+        // Safe merge: preserve current fields if the AI omits / degrades them.
+        if (scoreFixedResult.htmlContent && scoreFixedResult.htmlContent.length > 50) {
+          result.htmlContent = scoreFixedResult.htmlContent;
+        }
+        if (scoreFixedResult.metaTitle) result.metaTitle = scoreFixedResult.metaTitle;
+        if (scoreFixedResult.metaDescription) result.metaDescription = scoreFixedResult.metaDescription;
+        if (scoreFixedResult.slug) result.slug = scoreFixedResult.slug;
+        if (scoreFixedResult.canonicalPath) result.canonicalPath = scoreFixedResult.canonicalPath;
+        if (scoreFixedResult.excerpt) result.excerpt = scoreFixedResult.excerpt;
+        if (scoreFixedResult.imageBrief && typeof scoreFixedResult.imageBrief === "object") {
+          result.imageBrief = scoreFixedResult.imageBrief;
+        }
+        result.relatedSlugs = sanitizeRelatedSlugs(
+          scoreFixedResult.relatedSlugs ?? result.relatedSlugs,
+          existingCatalog.map((p) => p.slug),
+          scoreFixedResult.slug || result.slug,
+          scoreFixedResult.metaTitle || result.metaTitle || params.topic
+        );
+
+        const qualityAfterScoreReview = await evaluatePostQualityForGeneratedDraft({
+          ...draftForQuality,
+          title: result.metaTitle || params.topic,
+          slug: result.slug || "",
+          content: result.htmlContent || "",
+          excerpt: result.excerpt || "",
+          metaTitle: result.metaTitle || "",
+          metaDescription: result.metaDescription || "",
+          canonicalPath: result.canonicalPath || "",
+          internalLinks: Array.isArray(result.relatedSlugs) ? result.relatedSlugs : [],
+          seoParams: {
+            targetTag: params.targetTag || params.category,
+            imageBrief: result.imageBrief,
+          },
+        });
+
+        if (qualityBeforeScoreReview && qualityAfterScoreReview) {
+          console.log(
+            `[Editor Chefe][Score Review] SEO ${qualityBeforeScoreReview.scores.seo} -> ${qualityAfterScoreReview.scores.seo} | Final ${qualityBeforeScoreReview.scores.final} -> ${qualityAfterScoreReview.scores.final}`
+          );
+        }
+      } else {
+        console.warn("[Editor Chefe][Score Review] IA retornou JSON inválido. Mantendo versão anterior.");
+      }
+    }
+  } catch (e) {
+    console.warn("[Editor Chefe][Score Review] Skipped due to error:", e);
   }
 
   // 5. Image Generation (same strategy as manual "Corrigir Imagem (IA)":
