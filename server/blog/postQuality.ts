@@ -34,6 +34,7 @@ export interface PostQualityReport {
     seo: number;
     readability: number;
     editorial: number;
+    depth: number;
   };
   fieldScores: Record<string, PostQualityFieldScore>;
   blockers: string[];
@@ -110,6 +111,38 @@ const EXAMPLE_MARKERS = [
   "caso real",
   "na pratica",
   "na prática",
+];
+
+const ACTION_MARKERS = [
+  "configure",
+  "configurar",
+  "defina",
+  "definir",
+  "implemente",
+  "implementar",
+  "valide",
+  "validar",
+  "teste",
+  "testar",
+  "meca",
+  "medir",
+  "acompanhe",
+  "acompanhar",
+  "ajuste",
+  "ajustar",
+];
+
+const DEPTH_FLUFF_PHRASES = [
+  "divisor de aguas",
+  "divisor de águas",
+  "transformar sua estrategia",
+  "transformar sua estratégia",
+  "maximizar suas conversoes",
+  "maximizar suas conversões",
+  "otimizar seus resultados",
+  "levar seu negocio ao proximo nivel",
+  "levar seu negócio ao próximo nível",
+  "poderosa ferramenta",
 ];
 
 function normalizeText(value: any): string {
@@ -226,6 +259,24 @@ function countExactOccurrences(text: string, term: string): number {
     idx += q.length;
   }
   return count;
+}
+
+function countPhraseOccurrences(text: string, phrases: string[]): number {
+  const n = normalizeText(text);
+  if (!n) return 0;
+  let total = 0;
+  for (const phrase of phrases) {
+    const p = normalizeText(phrase);
+    if (!p) continue;
+    let idx = 0;
+    while (true) {
+      idx = n.indexOf(p, idx);
+      if (idx === -1) break;
+      total++;
+      idx += p.length;
+    }
+  }
+  return total;
 }
 
 function firstWords(text: string, n: number): string[] {
@@ -1290,6 +1341,119 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
     fieldScores.editorialNaturalness = buildFieldScore("editorialNaturalness", "Naturalidade Editorial", checks);
   }
 
+  // EDITORIAL DEPTH (separate score: profundidade e valor prático)
+  {
+    const checks: PostQualityCheck[] = [];
+    const bodyWordCount = bodyText.split(/\s+/).filter(Boolean).length;
+    const h2Count = $("h2").length;
+    const h2h3Count = $("h2,h3").length;
+    const wordsPerSection = h2Count > 0 ? Math.round(bodyWordCount / h2Count) : bodyWordCount;
+    const longParagraphs = paragraphs.filter((p) => p.split(/\s+/).filter(Boolean).length >= 28).length;
+    const developedParagraphRatio = paragraphs.length > 0 ? longParagraphs / paragraphs.length : 0;
+    const actionMarkerHits = ACTION_MARKERS.filter((m) => normalizedBody.includes(normalizeText(m))).length;
+    const exampleMarkerHits = EXAMPLE_MARKERS.filter((m) => normalizedBody.includes(normalizeText(m))).length;
+    const numericHits = (bodyText.match(/\b\d+(?:[.,]\d+)?\b/g) || []).length;
+    const fluffHits = countPhraseOccurrences(bodyText, DEPTH_FLUFF_PHRASES);
+    const targetTag = String(seo?.targetTag || post.category || "");
+    const specificityTerms = extractSpecificityTerms(targetTag, title || metaTitle);
+    const specificityHits = specificityTerms.length
+      ? specificityTerms.filter((term) => normalizedBody.includes(term) || normalizedHeadings.includes(term)).length
+      : 0;
+    const specificityCoveragePct = specificityTerms.length ? specificityHits / specificityTerms.length : 1;
+    const hasStructuredImplementation = $("ol").length > 0 || normalizedHeadings.includes("checklist") || normalizedHeadings.includes("implement");
+
+    pushCheck(checks, {
+      id: "depth-total-length",
+      label: "Extensão total do conteúdo",
+      ok: bodyWordCount >= 900,
+      warn: bodyWordCount >= 600,
+      fail: bodyWordCount < 600,
+      message: `Texto com ~${bodyWordCount} palavras (alvo editorial: >= 900).`,
+      pointsIfPass: 5,
+      pointsIfWarn: 2,
+      maxPoints: 5,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "depth-per-section",
+      label: "Desenvolvimento por seção",
+      ok: h2Count >= 3 && wordsPerSection >= 110,
+      warn: h2Count >= 2 && wordsPerSection >= 75,
+      fail: h2Count < 2 || wordsPerSection < 75,
+      message: `H2: ${h2Count}; média ~${wordsPerSection} palavras por seção.`,
+      pointsIfPass: 4,
+      pointsIfWarn: 2,
+      maxPoints: 4,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "depth-developed-paragraphs",
+      label: "Parágrafos com desenvolvimento (não só bullets)",
+      ok: paragraphs.length === 0 ? false : developedParagraphRatio >= 0.35,
+      warn: paragraphs.length > 0 && developedParagraphRatio >= 0.2,
+      fail: paragraphs.length === 0 || developedParagraphRatio < 0.2,
+      message: `Parágrafos desenvolvidos: ${longParagraphs}/${paragraphs.length} (${Math.round(developedParagraphRatio * 100)}%).`,
+      pointsIfPass: 3,
+      pointsIfWarn: 1,
+      maxPoints: 3,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "depth-practical-signals",
+      label: "Sinais de aplicação prática (ações / exemplos / números)",
+      ok: (actionMarkerHits >= 3 && (exampleMarkerHits >= 1 || numericHits >= 4)),
+      warn: actionMarkerHits >= 1 || exampleMarkerHits >= 1 || numericHits >= 2,
+      fail: bodyWordCount === 0,
+      message: `Ações: ${actionMarkerHits}; exemplos: ${exampleMarkerHits}; números: ${numericHits}.`,
+      pointsIfPass: 4,
+      pointsIfWarn: 2,
+      maxPoints: 4,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "depth-theme-specificity",
+      label: "Cobertura técnica específica do tema",
+      ok: !specificityTerms.length || (specificityCoveragePct >= 0.28 && specificityHits >= 3),
+      warn: specificityHits >= 1,
+      fail: bodyWordCount === 0,
+      message: specificityTerms.length
+        ? `Cobertura de termos específicos: ${specificityHits}/${specificityTerms.length} (~${Math.round(specificityCoveragePct * 100)}%).`
+        : "Sem base suficiente para medir especificidade por tema.",
+      pointsIfPass: 4,
+      pointsIfWarn: 1,
+      maxPoints: 4,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "depth-fluff-control",
+      label: "Baixa dependência de frases vagas/genéricas",
+      ok: fluffHits === 0,
+      warn: fluffHits <= 2,
+      fail: fluffHits > 2,
+      message: `Frases genéricas/vagas detectadas: ${fluffHits}.`,
+      pointsIfPass: 2,
+      pointsIfWarn: 1,
+      maxPoints: 2,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "depth-implementation-structure",
+      label: "Estrutura de aplicação (passos/checklist) quando pertinente",
+      ok: h2h3Count >= 4 && (hasStructuredImplementation || actionMarkerHits >= 4),
+      warn: h2h3Count >= 3,
+      fail: h2h3Count < 3,
+      message: hasStructuredImplementation
+        ? "Há sinais de estrutura de implementação/checklist."
+        : "Faltam sinais mais claros de aplicação prática estruturada.",
+      pointsIfPass: 3,
+      pointsIfWarn: 1,
+      maxPoints: 3,
+      source: "heuristic",
+    });
+
+    fieldScores.editorialDepth = buildFieldScore("editorialDepth", "Profundidade Editorial", checks);
+  }
+
   // Aggregate warnings/blockers/recommendations from checks + seoGate
   Object.values(fieldScores).forEach((field) => {
     for (const check of field.checks) {
@@ -1314,6 +1478,9 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
   if (fieldScores.editorialNaturalness && fieldScores.editorialNaturalness.status !== "pass") {
     recommendations.add("Reduzir padrão de automação: variar subtítulos, remover aberturas genéricas e incluir exemplos práticos específicos.");
   }
+  if (fieldScores.editorialDepth && fieldScores.editorialDepth.status !== "pass") {
+    recommendations.add("Enriquecer o post: aprofundar seções, adicionar exemplos concretos e detalhes operacionais por etapa.");
+  }
   if (fieldScores.readability.status !== "pass") recommendations.add("Melhorar legibilidade (parágrafos, frases e escaneabilidade).");
 
   const seoFields = ["title", "metaTitle", "metaDescription", "slug", "canonicalPath", "excerpt", "content", "internalLinks", "coverImage", "coverImageAlt"];
@@ -1323,10 +1490,13 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
   const readabilityScoreMax = fieldScores.readability.maxScore;
   const editorialScoreRaw = fieldScores.editorialNaturalness?.score || 0;
   const editorialScoreMax = fieldScores.editorialNaturalness?.maxScore || 0;
+  const depthScoreRaw = fieldScores.editorialDepth?.score || 0;
+  const depthScoreMax = fieldScores.editorialDepth?.maxScore || 0;
   const seoScorePct = seoScoreMax ? Math.round((seoScoreRaw / seoScoreMax) * 100) : 0;
   const readabilityScorePct = readabilityScoreMax ? Math.round((readabilityScoreRaw / readabilityScoreMax) * 100) : 0;
   const editorialScorePct = editorialScoreMax ? Math.round((editorialScoreRaw / editorialScoreMax) * 100) : 0;
-  const finalScore = clamp(Math.round(seoScorePct * 0.6 + readabilityScorePct * 0.2 + editorialScorePct * 0.2), 0, 100);
+  const depthScorePct = depthScoreMax ? Math.round((depthScoreRaw / depthScoreMax) * 100) : 0;
+  const finalScore = clamp(Math.round(seoScorePct * 0.5 + readabilityScorePct * 0.15 + editorialScorePct * 0.15 + depthScorePct * 0.2), 0, 100);
 
   return {
     version: 1,
@@ -1338,6 +1508,7 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
       seo: seoScorePct,
       readability: readabilityScorePct,
       editorial: editorialScorePct,
+      depth: depthScorePct,
     },
     fieldScores,
     blockers: Array.from(new Set(blockers)),

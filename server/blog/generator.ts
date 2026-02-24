@@ -49,7 +49,7 @@ type QualityFieldLite = {
 
 type PostQualityLite = {
   focusKeyphrase: string;
-  scores: { final: number; seo: number; readability: number; editorial?: number };
+  scores: { final: number; seo: number; readability: number; editorial?: number; depth?: number };
   fieldScores: Record<string, QualityFieldLite>;
 };
 
@@ -64,6 +64,7 @@ const SCORE_GUIDED_FIELD_THRESHOLDS: Record<string, number> = {
   internalLinks: 70,
   readability: 70,
   editorialNaturalness: 75,
+  editorialDepth: 75,
 };
 
 const SCORE_GUIDED_FIELD_ORDER = [
@@ -74,6 +75,7 @@ const SCORE_GUIDED_FIELD_ORDER = [
   "excerpt",
   "internalLinks",
   "content",
+  "editorialDepth",
   "readability",
   "editorialNaturalness",
 ];
@@ -158,6 +160,7 @@ function pickManualScoreGuidedTargets(quality: PostQualityLite | null): Array<{
     "excerpt",
     "internalLinks",
     "content",
+    "editorialDepth",
     "readability",
     "editorialNaturalness",
     "coverImageAlt",
@@ -1186,7 +1189,8 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
         - Preserve "imageBrief" e "relatedSlugs" se estiverem coerentes.
         - Não invente slugs em "relatedSlugs" (apenas ajuste se necessário).
         - Se o problema for de metadados, priorize corrigir metadados antes de reescrever HTML.
-        - Se Conteúdo/Legibilidade estiverem fracos, reduza headings padronizados, troque aberturas genéricas e adicione exemplos práticos/especificidade técnica.
+        - Se Conteúdo/Legibilidade/Naturalidade/Profundidade estiverem fracos, reduza headings padronizados, troque aberturas genéricas e adicione exemplos práticos/especificidade técnica.
+        - Se Profundidade estiver baixa, encorpe seções com explicações operacionais (não apenas bullets curtos).
         - Reescreva HTML somente se necessário para melhorar Conteúdo/Estrutura/Links internos/Legibilidade.
         - Retorne o JSON COMPLETO corrigido (mesmo formato original).
       `;
@@ -1232,7 +1236,7 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
 
         if (qualityBeforeScoreReview && qualityAfterScoreReview) {
           console.log(
-            `[Editor Chefe][Score Review] SEO ${qualityBeforeScoreReview.scores.seo} -> ${qualityAfterScoreReview.scores.seo} | Editorial ${(qualityBeforeScoreReview.scores.editorial ?? 0)} -> ${(qualityAfterScoreReview.scores.editorial ?? 0)} | Final ${qualityBeforeScoreReview.scores.final} -> ${qualityAfterScoreReview.scores.final}`
+            `[Editor Chefe][Score Review] SEO ${qualityBeforeScoreReview.scores.seo} -> ${qualityAfterScoreReview.scores.seo} | Editorial ${(qualityBeforeScoreReview.scores.editorial ?? 0)} -> ${(qualityAfterScoreReview.scores.editorial ?? 0)} | Depth ${(qualityBeforeScoreReview.scores.depth ?? 0)} -> ${(qualityAfterScoreReview.scores.depth ?? 0)} | Final ${qualityBeforeScoreReview.scores.final} -> ${qualityAfterScoreReview.scores.final}`
           );
         }
       } else {
@@ -1360,6 +1364,7 @@ export async function reviewPostByQualityScores(
     - SEO: ${quality?.scores?.seo ?? "--"}/100
     - Legibilidade: ${quality?.scores?.readability ?? "--"}/100
     - Naturalidade Editorial: ${quality?.scores?.editorial ?? "--"}/100
+    - Profundidade Editorial: ${quality?.scores?.depth ?? "--"}/100
     - Termo foco: ${quality?.focusKeyphrase || "(não definido)"}
 
     TEMA E CONTEXTO:
@@ -1379,10 +1384,11 @@ export async function reviewPostByQualityScores(
     REGRAS:
       - Não altere a URL da imagem de capa ("coverImage"). Você PODE corrigir "coverImageAlt".
       - Preserve o conteúdo bom e o estilo do artigo.
-      - Se "Conteúdo", "Legibilidade" ou "Naturalidade Editorial" estiverem com score baixo:
+      - Se "Conteúdo", "Legibilidade", "Naturalidade Editorial" ou "Profundidade Editorial" estiverem com score baixo:
         - reduza headings genéricos/padronizados;
         - substitua aberturas genéricas;
         - adicione exemplos concretos e mais especificidade técnica.
+        - encorpe seções com explicações operacionais (não apenas bullets curtos).
       - Se "Links Internos" estiver entre os campos-alvo:
         - ajuste "relatedSlugs" (3 a 6 slugs reais da lista)
         - e insira links <a href="/blog/..."> no htmlContent, em contexto natural.

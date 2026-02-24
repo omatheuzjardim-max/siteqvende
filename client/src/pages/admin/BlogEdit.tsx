@@ -41,7 +41,7 @@ type PostQuality = {
   computedAt: string;
   focusKeyphrase: string;
   focusKeyphraseSource: string;
-  scores: { final: number; seo: number; readability: number; editorial?: number };
+  scores: { final: number; seo: number; readability: number; editorial?: number; depth?: number };
   fieldScores: Record<string, QualityField>;
   blockers: string[];
   warnings: string[];
@@ -175,6 +175,7 @@ export default function BlogEdit() {
     coverImageAlt: "Defina um ALT descritivo da capa com o tema foco do post (sem keyword stuffing).",
     readability: "Quebre parágrafos e frases longas; melhore listas e conectivos.",
     editorialNaturalness: "Varie subtítulos, remova aberturas genéricas e adicione exemplos práticos/técnicos.",
+    editorialDepth: "Encorpe seções com explicações operacionais, exemplos concretos e mais detalhes por etapa.",
   };
 
   const toCategorySelectValue = (value: string | null | undefined) => {
@@ -729,6 +730,9 @@ export default function BlogEdit() {
                   <span className={`inline-flex items-center rounded-md border px-2 py-1 font-semibold ${getScoreVisual(currentQuality.scores.editorial ?? 0).badgeClass}`}>
                     Naturalidade {(currentQuality.scores.editorial ?? 0)}/100
                   </span>
+                  <span className={`inline-flex items-center rounded-md border px-2 py-1 font-semibold ${getScoreVisual(currentQuality.scores.depth ?? 0).badgeClass}`}>
+                    Profundidade {(currentQuality.scores.depth ?? 0)}/100
+                  </span>
                   <span className={`inline-flex items-center rounded-md border px-2 py-1 font-semibold ${getScoreVisual(currentQuality.scores.readability).badgeClass}`}>
                     Legibilidade {currentQuality.scores.readability}/100
                   </span>
@@ -818,6 +822,7 @@ export default function BlogEdit() {
                         Dica: Use tags HTML (h2, h3, p, ul, li) para estruturar o conteúdo.
                       </p>
                       <FieldQualityHint field={currentQuality?.fieldScores?.content} actionMap={fieldActionMap} />
+                      <FieldQualityHint field={currentQuality?.fieldScores?.editorialDepth} actionMap={fieldActionMap} />
                       <FieldQualityHint field={currentQuality?.fieldScores?.editorialNaturalness} actionMap={fieldActionMap} />
                       <FieldQualityHint field={currentQuality?.fieldScores?.readability} actionMap={fieldActionMap} />
                     </div>
