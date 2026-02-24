@@ -33,6 +33,7 @@ export interface PostQualityReport {
     final: number;
     seo: number;
     readability: number;
+    editorial: number;
   };
   fieldScores: Record<string, PostQualityFieldScore>;
   blockers: string[];
@@ -795,16 +796,6 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
       ? Math.max(8, Math.ceil(bodyWordCount / 90))
       : Math.max(5, Math.ceil(bodyWordCount / 180));
     const focusOverused = keyphraseNorm ? exactFocusOccurrencesInBody > focusOveruseThreshold : false;
-    const introLooksGeneric = startsWithAny(firstParagraphText || bodyText, GENERIC_INTRO_STARTS);
-    const templateHeadingMatches = headingTemplateMatchCount(h2h3Texts);
-    const genericHeadingStarts = headingGenericStartsCount(h2h3Texts);
-    const specificityTerms = extractSpecificityTerms(String(seo?.targetTag || post.category || ""), title || metaTitle);
-    const specificityHits = specificityTerms.length
-      ? specificityTerms.filter((term) => normalizedBody.includes(term) || normalizedHeadings.includes(term)).length
-      : 0;
-    const hasConcreteExampleMarker = EXAMPLE_MARKERS.some((m) => normalizedBody.includes(normalizeText(m)));
-    const numericSpecificityHits = (bodyText.match(/\b\d+(?:[.,]\d+)?\b/g) || []).length;
-    const lowSpecificityForLength = bodyWordCount >= 450 && specificityHits < Math.max(2, Math.min(5, Math.floor(specificityTerms.length / 4)));
     pushCheck(checks, {
       id: "content-presence",
       label: "Conteúdo presente",
@@ -890,60 +881,6 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
         : "Sem termo foco definido para medir repetição.",
       pointsIfPass: 2,
       pointsIfWarn: 1,
-      maxPoints: 2,
-      source: "heuristic",
-    });
-    pushCheck(checks, {
-      id: "intro-generic-opening",
-      label: "Introdução sem abertura genérica de automação",
-      ok: bodyText.length > 0 && !introLooksGeneric,
-      warn: bodyText.length > 0,
-      fail: bodyText.length === 0,
-      message: introLooksGeneric
-        ? "Introdução começa com fórmula genérica (ex.: 'Você sabia que...', 'Neste guia...')."
-        : "Abertura do texto está mais específica e menos previsível.",
-      pointsIfPass: 2,
-      pointsIfWarn: 0,
-      maxPoints: 2,
-      source: "heuristic",
-    });
-    pushCheck(checks, {
-      id: "headings-template-overuse",
-      label: "Subtítulos com variação editorial (sem template repetitivo)",
-      ok: h2h3Texts.length === 0 || (templateHeadingMatches <= 2 && genericHeadingStarts <= 2),
-      warn: h2h3Texts.length > 0 && (templateHeadingMatches <= 4 && genericHeadingStarts <= 4),
-      fail: h2h3Texts.length > 0 && (templateHeadingMatches > 4 || genericHeadingStarts > 4),
-      message: `H2/H3 template detectados: ${templateHeadingMatches}; inícios genéricos: ${genericHeadingStarts}.`,
-      pointsIfPass: 3,
-      pointsIfWarn: 1,
-      maxPoints: 3,
-      source: "heuristic",
-    });
-    pushCheck(checks, {
-      id: "content-specificity-by-theme",
-      label: "Conteúdo com sinais de especificidade técnica do tema",
-      ok: bodyWordCount === 0 || !specificityTerms.length || !lowSpecificityForLength,
-      warn: bodyWordCount > 0,
-      fail: false,
-      message: specificityTerms.length
-        ? `Sinais de especificidade detectados: ${specificityHits}/${specificityTerms.length} termos esperados (heurístico).`
-        : "Sem termos suficientes para medir especificidade temática.",
-      pointsIfPass: 3,
-      pointsIfWarn: 1,
-      maxPoints: 3,
-      source: "heuristic",
-    });
-    pushCheck(checks, {
-      id: "content-concrete-examples",
-      label: "Conteúdo inclui exemplos concretos / aplicação prática",
-      ok: hasConcreteExampleMarker || numericSpecificityHits >= 3,
-      warn: bodyWordCount > 0,
-      fail: bodyWordCount === 0,
-      message: hasConcreteExampleMarker || numericSpecificityHits >= 3
-        ? "Há sinais de exemplos/concretude no texto."
-        : "Faltam exemplos concretos, cenários ou detalhes práticos mais específicos.",
-      pointsIfPass: 2,
-      pointsIfWarn: 0,
       maxPoints: 2,
       source: "heuristic",
     });
@@ -1192,16 +1129,6 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
       ? Math.round(sentences.reduce((sum, s) => sum + s.split(/\s+/).filter(Boolean).length, 0) / sentences.length)
       : 0;
     const hasLists = $("ul,ol").length > 0;
-    const listItemCount = $("li").length;
-    const paragraphCount = paragraphs.length;
-    const listToParagraphRatio = paragraphCount > 0 ? listItemCount / paragraphCount : (listItemCount > 0 ? listItemCount : 0);
-    const listOveruse = listItemCount >= 12 && paragraphCount > 0 && listToParagraphRatio > 2.2;
-    const headingVarietyRatio = (() => {
-      const all = normalizedH2H3Headings.filter(Boolean);
-      if (all.length === 0) return 1;
-      const stems = all.map((h) => h.split(/\s+/).slice(0, 3).join(" "));
-      return new Set(stems).size / all.length;
-    })();
     const transitionTerms = ["porém","alem disso","além disso","portanto","assim","ou seja","por isso","enquanto","primeiro","depois","por fim"];
     const transitionHits = transitionTerms.filter((t) => normalizedBody.includes(normalizeText(t))).length;
 
@@ -1253,21 +1180,103 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
       maxPoints: 2,
       source: "heuristic",
     });
+    fieldScores.readability = buildFieldScore("readability", "Legibilidade", checks);
+  }
+
+  // EDITORIAL NATURALNESS (separate score: anti-template + profundidade prática)
+  {
+    const checks: PostQualityCheck[] = [];
+    const bodyWordCount = bodyText.split(/\s+/).filter(Boolean).length;
+    const introLooksGeneric = startsWithAny(firstParagraphText || bodyText, GENERIC_INTRO_STARTS);
+    const templateHeadingMatches = headingTemplateMatchCount(h2h3HeadingTexts);
+    const genericHeadingStarts = headingGenericStartsCount(h2h3HeadingTexts);
+    const specificityTerms = extractSpecificityTerms(String(seo?.targetTag || post.category || ""), title || metaTitle);
+    const specificityHits = specificityTerms.length
+      ? specificityTerms.filter((term) => normalizedBody.includes(term) || normalizedHeadings.includes(term)).length
+      : 0;
+    const numericSpecificityHits = (bodyText.match(/\b\d+(?:[.,]\d+)?\b/g) || []).length;
+    const hasConcreteExampleMarker = EXAMPLE_MARKERS.some((m) => normalizedBody.includes(normalizeText(m)));
+    const lowSpecificityForLength = bodyWordCount >= 450 && specificityHits < Math.max(2, Math.min(5, Math.floor(Math.max(1, specificityTerms.length) / 4)));
+    const headingVarietyRatio = (() => {
+      const all = normalizedH2H3Headings.filter(Boolean);
+      if (all.length === 0) return 1;
+      const stems = all.map((h) => h.split(/\s+/).slice(0, 3).join(" "));
+      return new Set(stems).size / all.length;
+    })();
+    const listItemCount = $("li").length;
+    const paragraphCount = paragraphs.length;
+    const listToParagraphRatio = paragraphCount > 0 ? listItemCount / paragraphCount : (listItemCount > 0 ? listItemCount : 0);
+    const listOveruse = listItemCount >= 12 && paragraphCount > 0 && listToParagraphRatio > 2.2;
+
     pushCheck(checks, {
-      id: "readability-heading-variety",
-      label: "Variedade de subtítulos (evita padrão repetitivo)",
-      ok: $("h2,h3").length === 0 || headingVarietyRatio >= 0.75,
-      warn: $("h2,h3").length > 0 && headingVarietyRatio >= 0.55,
-      fail: $("h2,h3").length > 0 && headingVarietyRatio < 0.55,
-      message: `Variedade de headings: ${Math.round(headingVarietyRatio * 100)}%.`,
-      pointsIfPass: 2,
+      id: "editorial-intro-generic-opening",
+      label: "Introdução sem abertura genérica",
+      ok: bodyText.length > 0 && !introLooksGeneric,
+      warn: bodyText.length > 0,
+      fail: bodyText.length === 0,
+      message: introLooksGeneric
+        ? "Introdução começa com fórmula genérica (ex.: 'Você sabia que...', 'Neste guia...')."
+        : "Abertura mais específica e menos previsível.",
+      pointsIfPass: 3,
       pointsIfWarn: 1,
-      maxPoints: 2,
+      maxPoints: 3,
       source: "heuristic",
     });
     pushCheck(checks, {
-      id: "readability-list-balance",
-      label: "Equilíbrio entre listas e explicação textual",
+      id: "editorial-heading-template-overuse",
+      label: "Subtítulos sem padrão repetitivo",
+      ok: h2h3HeadingTexts.length === 0 || (templateHeadingMatches <= 2 && genericHeadingStarts <= 2),
+      warn: h2h3HeadingTexts.length > 0 && (templateHeadingMatches <= 4 && genericHeadingStarts <= 4),
+      fail: h2h3HeadingTexts.length > 0 && (templateHeadingMatches > 4 || genericHeadingStarts > 4),
+      message: `H2/H3 template detectados: ${templateHeadingMatches}; inícios genéricos: ${genericHeadingStarts}.`,
+      pointsIfPass: 4,
+      pointsIfWarn: 2,
+      maxPoints: 4,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "editorial-heading-variety",
+      label: "Variedade de subtítulos",
+      ok: h2h3HeadingTexts.length === 0 || headingVarietyRatio >= 0.75,
+      warn: h2h3HeadingTexts.length > 0 && headingVarietyRatio >= 0.55,
+      fail: h2h3HeadingTexts.length > 0 && headingVarietyRatio < 0.55,
+      message: `Variedade de headings: ${Math.round(headingVarietyRatio * 100)}%.`,
+      pointsIfPass: 3,
+      pointsIfWarn: 1,
+      maxPoints: 3,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "editorial-specificity-by-theme",
+      label: "Especificidade técnica por tema",
+      ok: bodyWordCount === 0 || !specificityTerms.length || !lowSpecificityForLength,
+      warn: bodyWordCount > 0,
+      fail: false,
+      message: specificityTerms.length
+        ? `Sinais de especificidade: ${specificityHits}/${specificityTerms.length} termos esperados (heurístico).`
+        : "Sem termos suficientes para medir especificidade temática.",
+      pointsIfPass: 4,
+      pointsIfWarn: 2,
+      maxPoints: 4,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "editorial-concrete-examples",
+      label: "Exemplos concretos / aplicação prática",
+      ok: hasConcreteExampleMarker || numericSpecificityHits >= 3,
+      warn: bodyWordCount > 0,
+      fail: bodyText.length === 0,
+      message: hasConcreteExampleMarker || numericSpecificityHits >= 3
+        ? "Há sinais de exemplos/concretude no texto."
+        : "Faltam exemplos concretos, cenários ou detalhes práticos.",
+      pointsIfPass: 3,
+      pointsIfWarn: 1,
+      maxPoints: 3,
+      source: "heuristic",
+    });
+    pushCheck(checks, {
+      id: "editorial-list-balance",
+      label: "Equilíbrio entre listas e explicação",
       ok: !listOveruse,
       warn: listItemCount > 0,
       fail: false,
@@ -1277,7 +1286,8 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
       maxPoints: 2,
       source: "heuristic",
     });
-    fieldScores.readability = buildFieldScore("readability", "Legibilidade", checks);
+
+    fieldScores.editorialNaturalness = buildFieldScore("editorialNaturalness", "Naturalidade Editorial", checks);
   }
 
   // Aggregate warnings/blockers/recommendations from checks + seoGate
@@ -1301,7 +1311,7 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
   if (fieldScores.coverImage.status !== "pass") recommendations.add("Revisar imagem de capa e auditoria (relevância/placeholder).");
   if (fieldScores.coverImageAlt.status !== "pass") recommendations.add("Definir ALT da capa descritivo com contexto do tema foco.");
   if (fieldScores.content.status !== "pass") recommendations.add("Reforçar estrutura do artigo (H2 obrigatórios, seções essenciais, CTA).");
-  if (fieldScores.content.checks.some((c) => ["intro-generic-opening","headings-template-overuse","content-specificity-by-theme","content-concrete-examples"].includes(c.id) && c.status !== "pass")) {
+  if (fieldScores.editorialNaturalness && fieldScores.editorialNaturalness.status !== "pass") {
     recommendations.add("Reduzir padrão de automação: variar subtítulos, remover aberturas genéricas e incluir exemplos práticos específicos.");
   }
   if (fieldScores.readability.status !== "pass") recommendations.add("Melhorar legibilidade (parágrafos, frases e escaneabilidade).");
@@ -1311,9 +1321,12 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
   const seoScoreMax = seoFields.reduce((sum, key) => sum + (fieldScores[key]?.maxScore || 0), 0);
   const readabilityScoreRaw = fieldScores.readability.score;
   const readabilityScoreMax = fieldScores.readability.maxScore;
+  const editorialScoreRaw = fieldScores.editorialNaturalness?.score || 0;
+  const editorialScoreMax = fieldScores.editorialNaturalness?.maxScore || 0;
   const seoScorePct = seoScoreMax ? Math.round((seoScoreRaw / seoScoreMax) * 100) : 0;
   const readabilityScorePct = readabilityScoreMax ? Math.round((readabilityScoreRaw / readabilityScoreMax) * 100) : 0;
-  const finalScore = clamp(Math.round(seoScorePct * 0.7 + readabilityScorePct * 0.3), 0, 100);
+  const editorialScorePct = editorialScoreMax ? Math.round((editorialScoreRaw / editorialScoreMax) * 100) : 0;
+  const finalScore = clamp(Math.round(seoScorePct * 0.6 + readabilityScorePct * 0.2 + editorialScorePct * 0.2), 0, 100);
 
   return {
     version: 1,
@@ -1324,6 +1337,7 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
       final: finalScore,
       seo: seoScorePct,
       readability: readabilityScorePct,
+      editorial: editorialScorePct,
     },
     fieldScores,
     blockers: Array.from(new Set(blockers)),

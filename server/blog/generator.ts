@@ -49,7 +49,7 @@ type QualityFieldLite = {
 
 type PostQualityLite = {
   focusKeyphrase: string;
-  scores: { final: number; seo: number; readability: number };
+  scores: { final: number; seo: number; readability: number; editorial?: number };
   fieldScores: Record<string, QualityFieldLite>;
 };
 
@@ -63,6 +63,7 @@ const SCORE_GUIDED_FIELD_THRESHOLDS: Record<string, number> = {
   content: 78,
   internalLinks: 70,
   readability: 70,
+  editorialNaturalness: 75,
 };
 
 const SCORE_GUIDED_FIELD_ORDER = [
@@ -74,6 +75,7 @@ const SCORE_GUIDED_FIELD_ORDER = [
   "internalLinks",
   "content",
   "readability",
+  "editorialNaturalness",
 ];
 
 async function evaluatePostQualityForGeneratedDraft(payload: any): Promise<PostQualityLite | null> {
@@ -157,6 +159,7 @@ function pickManualScoreGuidedTargets(quality: PostQualityLite | null): Array<{
     "internalLinks",
     "content",
     "readability",
+    "editorialNaturalness",
     "coverImageAlt",
   ];
 
@@ -1229,7 +1232,7 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
 
         if (qualityBeforeScoreReview && qualityAfterScoreReview) {
           console.log(
-            `[Editor Chefe][Score Review] SEO ${qualityBeforeScoreReview.scores.seo} -> ${qualityAfterScoreReview.scores.seo} | Final ${qualityBeforeScoreReview.scores.final} -> ${qualityAfterScoreReview.scores.final}`
+            `[Editor Chefe][Score Review] SEO ${qualityBeforeScoreReview.scores.seo} -> ${qualityAfterScoreReview.scores.seo} | Editorial ${(qualityBeforeScoreReview.scores.editorial ?? 0)} -> ${(qualityAfterScoreReview.scores.editorial ?? 0)} | Final ${qualityBeforeScoreReview.scores.final} -> ${qualityAfterScoreReview.scores.final}`
           );
         }
       } else {
@@ -1356,6 +1359,7 @@ export async function reviewPostByQualityScores(
     - Final: ${quality?.scores?.final ?? "--"}/100
     - SEO: ${quality?.scores?.seo ?? "--"}/100
     - Legibilidade: ${quality?.scores?.readability ?? "--"}/100
+    - Naturalidade Editorial: ${quality?.scores?.editorial ?? "--"}/100
     - Termo foco: ${quality?.focusKeyphrase || "(não definido)"}
 
     TEMA E CONTEXTO:
@@ -1375,7 +1379,7 @@ export async function reviewPostByQualityScores(
     REGRAS:
       - Não altere a URL da imagem de capa ("coverImage"). Você PODE corrigir "coverImageAlt".
       - Preserve o conteúdo bom e o estilo do artigo.
-      - Se "Conteúdo" ou "Legibilidade" estiverem com score baixo:
+      - Se "Conteúdo", "Legibilidade" ou "Naturalidade Editorial" estiverem com score baixo:
         - reduza headings genéricos/padronizados;
         - substitua aberturas genéricas;
         - adicione exemplos concretos e mais especificidade técnica.

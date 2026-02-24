@@ -12,7 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
 import { BlogPostPreview } from "@/components/blog/BlogPostPreview";
-import { Loader2, Save, ArrowLeft, CheckCircle, AlertTriangle, Globe, Image as ImageIcon, Link2, RefreshCcw } from "lucide-react";
+import { Loader2, Save, ArrowLeft, CheckCircle, AlertTriangle, Globe, Image as ImageIcon, Link2, RefreshCcw, Wand2 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { BLOG_CATEGORIES, BLOG_POST_STATUSES } from "@shared/constants";
@@ -41,7 +41,7 @@ type PostQuality = {
   computedAt: string;
   focusKeyphrase: string;
   focusKeyphraseSource: string;
-  scores: { final: number; seo: number; readability: number };
+  scores: { final: number; seo: number; readability: number; editorial?: number };
   fieldScores: Record<string, QualityField>;
   blockers: string[];
   warnings: string[];
@@ -174,6 +174,7 @@ export default function BlogEdit() {
     coverImage: "Revise a imagem e gere uma capa mais relevante (sem placeholder).",
     coverImageAlt: "Defina um ALT descritivo da capa com o tema foco do post (sem keyword stuffing).",
     readability: "Quebre parágrafos e frases longas; melhore listas e conectivos.",
+    editorialNaturalness: "Varie subtítulos, remova aberturas genéricas e adicione exemplos práticos/técnicos.",
   };
 
   const toCategorySelectValue = (value: string | null | undefined) => {
@@ -537,6 +538,47 @@ export default function BlogEdit() {
     }
   });
 
+  const fixSeoScoreMutation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch(`/api/admin/blog/posts/${id}/fix-seo-score`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Falha ao revisar SEO por score");
+      return data;
+    },
+    onSuccess: (data) => {
+      if (data?.post) {
+        setFormData(prev => ({
+          ...prev,
+          ...data.post,
+          metaTitle: data.post.metaTitle || "",
+          metaDescription: data.post.metaDescription || "",
+          excerpt: data.post.excerpt || "",
+          coverImage: data.post.coverImage || "",
+          coverImageAlt: data.post.coverImageAlt || "",
+        }));
+        if (Array.isArray(data.post.internalLinks)) {
+          setInternalLinksInput((data.post.internalLinks as string[]).join(", "));
+        }
+        const q = extractPostQuality(data.post.seoParams);
+        setPersistedPostQuality(q);
+        setLivePostQuality(q);
+      }
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/blog/posts"] });
+      queryClient.invalidateQueries({ queryKey: [`/api/admin/blog/posts/${id}`] });
+      toast({
+        title: data?.skipped ? "Sem correções por score" : "Revisão SEO por score concluída",
+        description: data?.message || "Processo concluído.",
+      });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Erro na revisão por score",
+        description: error.message,
+        variant: "destructive",
+      });
+    }
+  });
+
   const recalcLinksMutation = useMutation({
     mutationFn: async () => {
       const res = await fetch(`/api/admin/blog/posts/${id}/recalculate-links`, { method: "POST" });
@@ -599,6 +641,17 @@ export default function BlogEdit() {
             </div>
           </div>
           <div className="flex gap-2 mt-8">
+            {!isNew && (
+              <Button
+                variant="outline"
+                onClick={() => fixSeoScoreMutation.mutate()}
+                disabled={fixSeoScoreMutation.isPending}
+                className="bg-white"
+              >
+                {fixSeoScoreMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wand2 className="mr-2 h-4 w-4" />}
+                Corrigir SEO (Score)
+              </Button>
+            )}
             {!isNew && (
               <Button
                 variant="outline"
@@ -672,6 +725,9 @@ export default function BlogEdit() {
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className={`inline-flex items-center rounded-md border px-2 py-1 font-semibold ${getScoreVisual(currentQuality.scores.seo).badgeClass}`}>
                     SEO {currentQuality.scores.seo}/100
+                  </span>
+                  <span className={`inline-flex items-center rounded-md border px-2 py-1 font-semibold ${getScoreVisual(currentQuality.scores.editorial ?? 0).badgeClass}`}>
+                    Naturalidade {(currentQuality.scores.editorial ?? 0)}/100
                   </span>
                   <span className={`inline-flex items-center rounded-md border px-2 py-1 font-semibold ${getScoreVisual(currentQuality.scores.readability).badgeClass}`}>
                     Legibilidade {currentQuality.scores.readability}/100
@@ -762,6 +818,7 @@ export default function BlogEdit() {
                         Dica: Use tags HTML (h2, h3, p, ul, li) para estruturar o conteúdo.
                       </p>
                       <FieldQualityHint field={currentQuality?.fieldScores?.content} actionMap={fieldActionMap} />
+                      <FieldQualityHint field={currentQuality?.fieldScores?.editorialNaturalness} actionMap={fieldActionMap} />
                       <FieldQualityHint field={currentQuality?.fieldScores?.readability} actionMap={fieldActionMap} />
                     </div>
                   </CardContent>
