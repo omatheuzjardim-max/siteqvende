@@ -6,6 +6,7 @@ import { createServer } from "http";
 import session from "express-session";
 import createMemoryStore from "memorystore";
 import { pool } from "./db";
+import { storage } from "./storage";
 
 const MemoryStore = createMemoryStore(session);
 
@@ -48,6 +49,62 @@ app.use(
 );
 
 app.use(express.urlencoded({ extended: false }));
+
+// SSR-lite status handling for public blog post routes:
+// return real HTTP status for /blog/:slug while still serving the SPA shell.
+app.use(async (req, res, next) => {
+  try {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    if (req.path.startsWith("/api")) return next();
+    if (!/^\/blog\/[^/]+$/.test(req.path)) return next();
+
+    const slug = decodeURIComponent(req.path.replace(/^\/blog\//, "").trim());
+    if (!slug) return next();
+
+    const parseJsonValue = <T,>(value: T | string | null | undefined, fallback: T): T => {
+      if (value === null || value === undefined) return fallback;
+      if (typeof value === "string") {
+        try {
+          return JSON.parse(value) as T;
+        } catch {
+          return fallback;
+        }
+      }
+      return value as T;
+    };
+
+    const redirectMap = parseJsonValue<Record<string, string>>(
+      await storage.getSystemSetting("blog_slug_redirects"),
+      {},
+    );
+    const redirectTarget = typeof redirectMap?.[slug] === "string" ? String(redirectMap[slug]).trim() : "";
+    if (redirectTarget) {
+      return res.redirect(301, redirectTarget);
+    }
+
+    const deletedSlugs = parseJsonValue<any[]>(await storage.getSystemSetting("blog_deleted_slugs"), []);
+    const isDeleted = Array.isArray(deletedSlugs) && deletedSlugs.some((entry) => {
+      const s = typeof entry === "string" ? entry : entry?.slug;
+      return s === slug;
+    });
+    if (isDeleted) {
+      res.locals.spaStatusCode = 410;
+      res.setHeader("X-Robots-Tag", "noindex, nofollow");
+      return next();
+    }
+
+    const post = await storage.getBlogPostBySlug(slug);
+    if (!post || post.status !== "published") {
+      res.locals.spaStatusCode = 404;
+      res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    }
+
+    return next();
+  } catch (error) {
+    console.error("SSR-lite blog route status check failed:", error);
+    return next();
+  }
+});
 
 export function log(message: string, source = "express") {
   const formattedTime = new Date().toLocaleTimeString("en-US", {
