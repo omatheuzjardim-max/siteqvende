@@ -80,6 +80,9 @@ const SCORE_GUIDED_FIELD_ORDER = [
   "editorialNaturalness",
 ];
 
+const EDITORIAL_DEPTH_TARGET_THRESHOLD = 75;
+const EDITORIAL_DEPTH_CRITICAL_THRESHOLD = 60;
+
 async function evaluatePostQualityForGeneratedDraft(payload: any): Promise<PostQualityLite | null> {
   try {
     // Dynamic import avoids a static circular dependency:
@@ -96,6 +99,10 @@ async function evaluatePostQualityForGeneratedDraft(payload: any): Promise<PostQ
 function toNormalizedFieldScore(field?: QualityFieldLite | null): number {
   if (!field) return 0;
   return Math.round((field.score / Math.max(1, field.maxScore)) * 100);
+}
+
+function getNormalizedFieldScore(quality: PostQualityLite | null, fieldId: string): number {
+  return toNormalizedFieldScore(quality?.fieldScores?.[fieldId]);
 }
 
 function pickScoreGuidedTargets(quality: PostQualityLite | null): Array<{
@@ -1247,6 +1254,123 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
     console.warn("[Editor Chefe][Score Review] Skipped due to error:", e);
   }
 
+  // 4.2 Depth-Only Review (Phase 2.3)
+  // Dedicated pass to improve practical depth without competing with metadata fixes.
+  try {
+    const draftForDepth = {
+      title: result.metaTitle || params.topic,
+      slug: result.slug || "",
+      category: params.category,
+      content: result.htmlContent || "",
+      excerpt: result.excerpt || "",
+      metaTitle: result.metaTitle || "",
+      metaDescription: result.metaDescription || "",
+      canonicalPath: result.canonicalPath || "",
+      internalLinks: Array.isArray(result.relatedSlugs) ? result.relatedSlugs : [],
+      seoParams: {
+        targetTag: params.targetTag || params.category,
+        imageBrief: result.imageBrief,
+      },
+    };
+
+    let depthQuality = await evaluatePostQualityForGeneratedDraft(draftForDepth);
+    let depthScore = getNormalizedFieldScore(depthQuality, "editorialDepth");
+    if (depthQuality && depthScore < EDITORIAL_DEPTH_TARGET_THRESHOLD) {
+      const passes = depthScore < EDITORIAL_DEPTH_CRITICAL_THRESHOLD ? 2 : 1;
+      const beforeDepthScore = depthScore;
+      const beforeFinalScore = depthQuality?.scores?.final ?? 0;
+
+      for (let pass = 1; pass <= passes && depthScore < EDITORIAL_DEPTH_TARGET_THRESHOLD; pass++) {
+        const depthField = depthQuality?.fieldScores?.editorialDepth;
+        const contentField = depthQuality?.fieldScores?.content;
+        const readabilityField = depthQuality?.fieldScores?.readability;
+        const naturalField = depthQuality?.fieldScores?.editorialNaturalness;
+        const depthProblems = [
+          ...(depthField?.checks || []).filter((c) => c.status !== "pass").map((c) => c.message).slice(0, 6),
+          ...(contentField?.checks || []).filter((c) => c.status === "fail").map((c) => `Conteúdo: ${c.message}`).slice(0, 2),
+          ...(naturalField?.checks || []).filter((c) => c.status !== "pass").map((c) => `Naturalidade: ${c.message}`).slice(0, 2),
+          ...(readabilityField?.checks || []).filter((c) => c.status === "fail").map((c) => `Legibilidade: ${c.message}`).slice(0, 2),
+        ];
+
+        const depthPrompt = `
+          Faça UMA revisão focada exclusivamente em PROFUNDIDADE EDITORIAL (passo ${pass}/${passes}).
+
+          OBJETIVO:
+          - aumentar a profundidade do texto e o valor prático;
+          - manter SEO e estrutura que já estão bons;
+          - reduzir listas rasas e explicar melhor as seções.
+
+          JSON ATUAL (base):
+          ${JSON.stringify(result)}
+
+          CONTEXTO:
+          - Tópico: ${params.topic}
+          - Categoria: ${params.category}
+          - Tag principal: ${params.targetTag || params.category}
+          - Termo foco: ${depthQuality?.focusKeyphrase || "(não definido)"}
+
+          SCORES ATUAIS:
+          - Final: ${depthQuality?.scores?.final ?? "--"}/100
+          - SEO: ${depthQuality?.scores?.seo ?? "--"}/100
+          - Naturalidade: ${depthQuality?.scores?.editorial ?? "--"}/100
+          - Profundidade: ${depthScore}/100
+
+          PROBLEMAS DE PROFUNDIDADE (corrigir):
+          ${depthProblems.length ? depthProblems.map((p) => `- ${p}`).join("\n") : "- Encorpar seções com aplicação prática e exemplos."}
+
+          REGRAS (MUITO IMPORTANTES):
+          - Reescreva APENAS o campo "htmlContent" (e opcionalmente "excerpt" se ficar claramente melhor).
+          - NÃO altere slug, metaTitle, metaDescription, canonicalPath, relatedSlugs, imageBrief.
+          - Preserve CTA e links internos já existentes no HTML (se houver).
+          - Para cada seção principal, adicione explicação + exemplo/situação + orientação prática/critério.
+          - Evite só adicionar bullets; desenvolva pelo menos parte dos itens em texto.
+          - Evite frases vagas genéricas.
+          - Retorne APENAS JSON:
+            { "htmlContent": "...", "excerpt": "..." }
+        `;
+
+        const depthFix = await callAI(systemPrompt, depthPrompt);
+        const depthResult = parseJson(depthFix.content);
+        if (!depthResult || typeof depthResult !== "object") {
+          console.warn("[Editor Chefe][Depth Review] IA retornou JSON inválido. Encerrando passo.");
+          break;
+        }
+
+        if (typeof depthResult.htmlContent === "string" && depthResult.htmlContent.length > 50) {
+          result.htmlContent = depthResult.htmlContent;
+        }
+        if (typeof depthResult.excerpt === "string" && depthResult.excerpt.trim()) {
+          result.excerpt = depthResult.excerpt;
+        }
+
+        depthQuality = await evaluatePostQualityForGeneratedDraft({
+          ...draftForDepth,
+          title: result.metaTitle || params.topic,
+          slug: result.slug || "",
+          content: result.htmlContent || "",
+          excerpt: result.excerpt || "",
+          metaTitle: result.metaTitle || "",
+          metaDescription: result.metaDescription || "",
+          canonicalPath: result.canonicalPath || "",
+          internalLinks: Array.isArray(result.relatedSlugs) ? result.relatedSlugs : [],
+          seoParams: {
+            targetTag: params.targetTag || params.category,
+            imageBrief: result.imageBrief,
+          },
+        });
+        depthScore = getNormalizedFieldScore(depthQuality, "editorialDepth");
+      }
+
+      if (depthQuality) {
+        console.log(
+          `[Editor Chefe][Depth Review] Depth ${beforeDepthScore} -> ${getNormalizedFieldScore(depthQuality, "editorialDepth")} | Final ${beforeFinalScore} -> ${depthQuality.scores.final}`
+        );
+      }
+    }
+  } catch (e) {
+    console.warn("[Editor Chefe][Depth Review] Skipped due to error:", e);
+  }
+
   // 5. Image Generation (same strategy as manual "Corrigir Imagem (IA)":
   // regenerate brief from content + Google/Serper broad + no Unsplash/placeholder + duplicate avoidance)
   const imageResolution = await resolveCoverImageForPostStrategy({
@@ -1461,6 +1585,82 @@ export async function reviewPostByQualityScores(
       .filter((t) => !["coverImage"].includes(t.id))
       .filter((t) => t.id !== "readability" || t.score < 55)
       .filter((t) => scoreTargets.some((s) => s.id === t.id));
+  }
+
+  // Dedicated depth-only pass (Phase 2.3) to avoid competing with metadata/link fixes.
+  try {
+    let currentDepthScore = getNormalizedFieldScore(workingQuality, "editorialDepth");
+    if (workingQuality && currentDepthScore < EDITORIAL_DEPTH_TARGET_THRESHOLD) {
+      const passes = currentDepthScore < EDITORIAL_DEPTH_CRITICAL_THRESHOLD ? 2 : 1;
+      for (let pass = 1; pass <= passes && currentDepthScore < EDITORIAL_DEPTH_TARGET_THRESHOLD; pass++) {
+        const depthField = workingQuality?.fieldScores?.editorialDepth;
+        const contentField = workingQuality?.fieldScores?.content;
+        const naturalField = workingQuality?.fieldScores?.editorialNaturalness;
+        const depthProblems = [
+          ...(depthField?.checks || []).filter((c) => c.status !== "pass").map((c) => c.message).slice(0, 6),
+          ...(contentField?.checks || []).filter((c) => c.status === "fail").map((c) => `Conteúdo: ${c.message}`).slice(0, 2),
+          ...(naturalField?.checks || []).filter((c) => c.status !== "pass").map((c) => `Naturalidade: ${c.message}`).slice(0, 2),
+        ];
+
+        const depthOnlyPrompt = `
+          Faça uma revisão focada APENAS em PROFUNDIDADE EDITORIAL (passo ${pass}/${passes}) para um post já salvo.
+
+          OBJETIVO:
+          - elevar "Profundidade Editorial" sem estragar SEO/metadados já ajustados;
+          - aprofundar o texto com explicações, critérios e exemplos práticos;
+          - reduzir listas rasas.
+
+          POST ATUAL (BASE):
+          {
+            "title": ${JSON.stringify(workingState.title || "")},
+            "htmlContent": ${JSON.stringify(workingState.content || "")},
+            "excerpt": ${JSON.stringify(workingState.excerpt || "")},
+            "metaTitle": ${JSON.stringify(workingState.metaTitle || "")},
+            "metaDescription": ${JSON.stringify(workingState.metaDescription || "")},
+            "slug": ${JSON.stringify(workingState.slug || "")},
+            "canonicalPath": ${JSON.stringify(workingState.canonicalPath || "")},
+            "relatedSlugs": ${JSON.stringify(Array.isArray(workingState.internalLinks) ? workingState.internalLinks : [])}
+          }
+
+          SCORE ATUAL:
+          - Final: ${workingQuality?.scores?.final ?? "--"}/100
+          - SEO: ${workingQuality?.scores?.seo ?? "--"}/100
+          - Naturalidade: ${workingQuality?.scores?.editorial ?? "--"}/100
+          - Profundidade: ${currentDepthScore}/100
+          - Termo foco: ${workingQuality?.focusKeyphrase || "(não definido)"}
+
+          PROBLEMAS DE PROFUNDIDADE:
+          ${depthProblems.length ? depthProblems.map((p) => `- ${p}`).join("\n") : "- Encorpar seções com valor prático e exemplos."}
+
+          REGRAS:
+          - Reescreva APENAS "htmlContent" (e opcionalmente "excerpt" se melhorar claramente).
+          - NÃO altere metaTitle, metaDescription, slug, canonicalPath, coverImageAlt, relatedSlugs.
+          - Preserve CTA e links internos já existentes no HTML (se houver).
+          - Para cada H2 importante, garanta explicação + exemplo/situação + orientação prática.
+          - Se usar lista, desenvolva pelo menos parte dos itens em texto.
+          - Evite frases vagas genéricas e promessas vazias.
+          - Retorne APENAS JSON:
+            { "htmlContent": "...", "excerpt": "..." }
+        `;
+
+        const ai = await callAI(systemPrompt, depthOnlyPrompt);
+        if (!ai.content) break;
+        const fixed = parseJson(ai.content);
+        if (!fixed || typeof fixed !== "object") break;
+
+        if (typeof fixed.htmlContent === "string" && fixed.htmlContent.length > 50) {
+          workingState.content = fixed.htmlContent;
+        }
+        if (typeof fixed.excerpt === "string" && fixed.excerpt.trim()) {
+          workingState.excerpt = fixed.excerpt;
+        }
+
+        workingQuality = await evaluatePostQualityForGeneratedDraft(workingState);
+        currentDepthScore = getNormalizedFieldScore(workingQuality, "editorialDepth");
+      }
+    }
+  } catch (e) {
+    console.warn("[ReviewByScore][Depth Pass] Skipped due to error:", e);
   }
 
   if (!workingState) {
