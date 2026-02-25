@@ -81,6 +81,7 @@ const DEFAULT_STATE: AutomationState = {
 let runtimeState: AutomationState = { ...DEFAULT_STATE };
 let nextTimer: NodeJS.Timeout | null = null;
 let intervalSafetyTimer: NodeJS.Timeout | null = null;
+let connectionTimer: NodeJS.Timeout | null = null;
 let isRunning = false;
 
 export function rescheduleSchedulerTimer() {
@@ -89,6 +90,11 @@ export function rescheduleSchedulerTimer() {
       clearTimeout(nextTimer);
       nextTimer = null;
     }
+    if (!intervalSafetyTimer) {
+      intervalSafetyTimer = setInterval(() => {
+        void safetyCheckInterval();
+      }, 30000);
+    }
     const nextStr = runtimeState.lastScheduledAt;
     if (!nextStr) return;
     const target = new Date(nextStr).getTime();
@@ -96,11 +102,6 @@ export function rescheduleSchedulerTimer() {
     nextTimer = setTimeout(() => {
       runAutomationLogic(false, false);
     }, delay);
-    if (!intervalSafetyTimer) {
-      intervalSafetyTimer = setInterval(() => {
-        void safetyCheckInterval();
-      }, 30000);
-    }
   } catch (e) {
     console.warn("Failed to reschedule scheduler timer:", e);
   }
@@ -119,6 +120,29 @@ async function safetyCheckInterval() {
     }
   } catch (e) {
     console.warn("Interval safety check failed:", e);
+  }
+}
+
+async function ensureSchedulerConnected() {
+  try {
+    const settingsRaw = await storage.getSystemSetting("blog_automation");
+    const settings: AutomationSettings = normalizeAutomationSettings(settingsRaw);
+    if (!settings.enabled) return;
+    const nextStr = runtimeState.lastScheduledAt;
+    const nextTime = nextStr ? new Date(nextStr).getTime() : NaN;
+    const hasValidNext = !!nextStr && !Number.isNaN(nextTime);
+    if (!hasValidNext) {
+      await recalculateNextScheduled();
+      return;
+    }
+    if (!nextTimer) {
+      rescheduleSchedulerTimer();
+    }
+    if (Date.now() >= nextTime) {
+      runAutomationLogic(false, false);
+    }
+  } catch (e) {
+    console.warn("Scheduler heartbeat failed:", e);
   }
 }
 
@@ -144,6 +168,13 @@ export async function initScheduler() {
     }
   } catch (e) {
     console.warn("Failed to restore scheduler state:", e);
+  }
+
+  await ensureSchedulerConnected();
+  if (!connectionTimer) {
+    connectionTimer = setInterval(() => {
+      void ensureSchedulerConnected();
+    }, 120000);
   }
 
   // Run every 20 minutes to check windows
@@ -289,6 +320,19 @@ export async function runAutomationLogic(isStartup = false, manualOverride = fal
         nextScheduled = new Date(base.getTime() + minSec * 1000);
         runtimeState.lastScheduledAt = nextScheduled.toISOString();
         try { await storage.setSystemSetting("blog_automation_state", runtimeState); } catch {}
+      }
+
+      if (nextScheduled) {
+        const base = lastAuto?.publishedAt ? new Date(lastAuto.publishedAt) : startedAt;
+        const expectedNext = new Date(base.getTime() + minSec * 1000);
+        const driftMs = Math.abs(nextScheduled.getTime() - expectedNext.getTime());
+        const maxAllowedDrift = Math.max(5 * 60 * 1000, Math.floor(minSec * 1000 * 0.25));
+        if (startedAt.getTime() < nextScheduled.getTime() && driftMs > maxAllowedDrift) {
+          nextScheduled = expectedNext;
+          runtimeState.lastScheduledAt = expectedNext.toISOString();
+          try { await storage.setSystemSetting("blog_automation_state", runtimeState); } catch {}
+          rescheduleSchedulerTimer();
+        }
       }
 
       result.decisionSnapshot.nextScheduledAt = nextScheduled?.toISOString();
