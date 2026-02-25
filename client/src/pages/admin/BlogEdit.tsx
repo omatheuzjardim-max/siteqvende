@@ -66,6 +66,25 @@ type GscTracking = {
   notes: string;
 };
 
+type FixImageDebugPayload = {
+  briefSource?: string | null;
+  targetTag?: string | null;
+  subject?: string | null;
+  searchTerms?: string[];
+  serperDiscardSummary?: {
+    attempts?: number;
+    totals?: Record<string, number>;
+    topDiscardReasons?: Array<{ reason: string; count: number }>;
+  };
+  queriesTried?: Array<{
+    primaryTerm: string;
+    rotatedTerms: string[];
+    serperAttempts?: Array<any>;
+    unsplashAttempted?: boolean;
+    unsplashMatched?: boolean;
+  }>;
+};
+
 function getScoreVisual(score: number) {
   if (score >= QUALITY_SCORE_THRESHOLDS.goodFrom) {
     return {
@@ -168,6 +187,9 @@ export default function BlogEdit() {
   const [persistedPostQuality, setPersistedPostQuality] = useState<PostQuality | null>(null);
   const [livePostQuality, setLivePostQuality] = useState<PostQuality | null>(null);
   const [qualityPreviewLoading, setQualityPreviewLoading] = useState(false);
+  const [imageDebugDialogOpen, setImageDebugDialogOpen] = useState(false);
+  const [imageDebugPayload, setImageDebugPayload] = useState<FixImageDebugPayload | null>(null);
+  const [imageDebugMessage, setImageDebugMessage] = useState<string>("");
 
   const extractPostQuality = (seoParams: any): PostQuality | null => {
     let seo = seoParams;
@@ -589,8 +611,15 @@ export default function BlogEdit() {
   const fixImageMutation = useMutation({
     mutationFn: async () => {
       const res = await fetch(`/api/admin/blog/posts/${id}/fix-image`, { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Falha ao corrigir imagem");
+      const raw = await res.text();
+      let data: any = {};
+      try { data = raw ? JSON.parse(raw) : {}; } catch { data = { message: raw || "Falha ao corrigir imagem" }; }
+      if (!res.ok) {
+        const err: any = new Error(data.message || "Falha ao corrigir imagem");
+        err.status = res.status;
+        err.imageDebug = data?.imageDebug || null;
+        throw err;
+      }
       return data;
     },
     onSuccess: (data) => {
@@ -612,10 +641,15 @@ export default function BlogEdit() {
         description: data?.message || "Imagem atualizada.",
       });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
+      if (error?.status === 422 && error?.imageDebug) {
+        setImageDebugPayload(error.imageDebug as FixImageDebugPayload);
+        setImageDebugMessage(error.message || "Não foi possível encontrar imagem relevante.");
+        setImageDebugDialogOpen(true);
+      }
       toast({
         title: "Erro ao corrigir imagem",
-        description: error.message,
+        description: error?.message || "Falha ao corrigir imagem.",
         variant: "destructive",
       });
     }
@@ -785,6 +819,63 @@ export default function BlogEdit() {
 
   return (
     <AdminLayout>
+      <Dialog open={imageDebugDialogOpen} onOpenChange={setImageDebugDialogOpen}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Diagnóstico da busca de imagem (IA)</DialogTitle>
+            <DialogDescription>
+              {imageDebugMessage || "O backend não encontrou imagem relevante no Google (Serper) para este post."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              <div className="rounded border p-2 bg-slate-50">
+                <div className="text-xs text-slate-500">briefSource</div>
+                <div className="font-mono break-all">{imageDebugPayload?.briefSource || "-"}</div>
+              </div>
+              <div className="rounded border p-2 bg-slate-50">
+                <div className="text-xs text-slate-500">targetTag</div>
+                <div className="font-mono break-all">{imageDebugPayload?.targetTag || "-"}</div>
+              </div>
+              <div className="rounded border p-2 bg-slate-50 md:col-span-2">
+                <div className="text-xs text-slate-500">subject</div>
+                <div className="font-mono break-all">{imageDebugPayload?.subject || "-"}</div>
+              </div>
+              <div className="rounded border p-2 bg-slate-50 md:col-span-2">
+                <div className="text-xs text-slate-500">searchTerms</div>
+                <div className="font-mono break-all">
+                  {Array.isArray(imageDebugPayload?.searchTerms) && imageDebugPayload!.searchTerms!.length > 0
+                    ? imageDebugPayload!.searchTerms!.join(" | ")
+                    : "-"}
+                </div>
+              </div>
+            </div>
+
+            {!!imageDebugPayload?.serperDiscardSummary && (
+              <div className="rounded border p-3 bg-amber-50 border-amber-200">
+                <div className="font-semibold text-amber-900 mb-1">Resumo de descartes (Serper)</div>
+                <div className="text-xs text-amber-900/80">
+                  Tentativas: {imageDebugPayload.serperDiscardSummary.attempts ?? 0}
+                </div>
+                <pre className="mt-2 text-xs whitespace-pre-wrap break-words font-mono">
+{JSON.stringify(imageDebugPayload.serperDiscardSummary, null, 2)}
+                </pre>
+              </div>
+            )}
+
+            <div className="rounded border p-3 bg-slate-50">
+              <div className="font-semibold mb-1">Queries tentadas</div>
+              <pre className="text-xs whitespace-pre-wrap break-words font-mono max-h-72 overflow-auto">
+{JSON.stringify(imageDebugPayload?.queriesTried || [], null, 2)}
+              </pre>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setImageDebugDialogOpen(false)}>Fechar</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <DialogContent>
           <DialogHeader>
