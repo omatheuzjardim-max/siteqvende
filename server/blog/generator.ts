@@ -5,7 +5,7 @@ import { storage } from "../storage";
 import { BLOG_CATEGORIES, CONTENT_FOCUS_EXAMPLES, DEFAULT_AI_MODEL, DEFAULT_OPENROUTER_MODEL, READING_TIME_WORDS_PER_MINUTE } from "@shared/constants";
 import { validateSeo } from "./seoGate";
 import { searchUnsplashImage } from '../lib/unsplash';
-import { searchSerperImage } from '../lib/serper';
+import { searchSerperImage, type SerperSearchDebug } from '../lib/serper';
 import { BlogPost } from "@shared/schema";
 const SOURCE_IDEA_CACHE = new Map<string, { points: string[], expires: number }>();
 const IDEAS_TTL_MS = 6 * 60 * 60 * 1000;
@@ -261,10 +261,24 @@ export interface CoverImageResolution {
   coverImage: string;
   imageBrief: any;
   imageResult: any;
+  debug?: {
+    queryTermsTried: Array<{
+      primaryTerm: string;
+      rotatedTerms: string[];
+      serper?: SerperSearchDebug;
+      unsplashAttempted?: boolean;
+      unsplashMatched?: boolean;
+    }>;
+    exhaustedAllQueries?: boolean;
+  };
 }
 
 export interface CoverImagePostStrategyResult extends CoverImageResolution {
   briefSource: "ai_regenerated" | "stored" | "fallback";
+  debug?: CoverImageResolution["debug"] & {
+    targetTag?: string;
+    topic?: string;
+  };
 }
 
 export interface CoverImageRelevanceAssessment {
@@ -414,6 +428,7 @@ export async function resolveCoverImageForTopic(params: {
   let coverImage = "";
   let imageResult: any = null;
   let imageBrief = params.imageBrief || (params.imageSearchTerms ? { searchTerms: params.imageSearchTerms } : null);
+  const debug: NonNullable<CoverImageResolution["debug"]> = { queryTermsTried: [] };
 
   // Deterministic Fallback if Brief is Weak/Missing
   if (!imageBrief || !imageBrief.subject || imageBrief.subject.length < 3) {
@@ -538,11 +553,21 @@ export async function resolveCoverImageForTopic(params: {
         const primaryTerm = uniqueTerms[i];
         const rotatedTerms = [primaryTerm, ...uniqueTerms.filter((t) => t !== primaryTerm)].slice(0, 4);
         const attemptBrief = { ...imageBrief, searchTerms: rotatedTerms };
+        const serperDebug: SerperSearchDebug = { attempts: [] };
+        const attemptDebugEntry: NonNullable<CoverImageResolution["debug"]>["queryTermsTried"][number] = {
+          primaryTerm,
+          rotatedTerms,
+          serper: serperDebug,
+          unsplashAttempted: false,
+          unsplashMatched: false,
+        };
+        debug.queryTermsTried.push(attemptDebugEntry);
 
         const serperData = await searchSerperImage(attemptBrief, tags, {
           excludeUrls: params.excludeUrls,
           domainMode: params.serperDomainMode || "strict",
           titleHint: params.topic,
+          debugCollector: serperDebug,
         });
         if (serperData) {
             coverImage = serperData.url;
@@ -552,9 +577,11 @@ export async function resolveCoverImageForTopic(params: {
         }
 
         if (allowUnsplashFallback) {
+          attemptDebugEntry.unsplashAttempted = true;
           console.log(`Serper returned no safe image for '${primaryTerm}'. Trying Unsplash...`);
           const unsplashData = await searchUnsplashImage(primaryTerm, tags, { excludeUrls: params.excludeUrls });
           if (unsplashData) {
+             attemptDebugEntry.unsplashMatched = true;
              coverImage = unsplashData.url;
              imageResult = { provider: "unsplash", ...unsplashData, query: primaryTerm };
              imageBrief.searchTerms = rotatedTerms;
@@ -566,10 +593,12 @@ export async function resolveCoverImageForTopic(params: {
       if (!coverImage && allowPlaceholderFallback) {
          coverImage = "https://placehold.co/1200x630/e2e8f0/1e293b.png?text=Site%20%26%20Lead";
          imageResult = { provider: "placeholder", url: coverImage, reason: "all_queries_exhausted" };
+         debug.exhaustedAllQueries = true;
       }
   }
 
-  return { coverImage, imageBrief, imageResult };
+  if (!coverImage) debug.exhaustedAllQueries = true;
+  return { coverImage, imageBrief, imageResult, debug };
 }
 
 async function regenerateImageBriefFromPostContent(params: {
@@ -682,6 +711,11 @@ export async function resolveCoverImageForPostStrategy(params: {
   return {
     ...finalResolution,
     briefSource,
+    debug: {
+      ...(finalResolution.debug || { queryTermsTried: [] }),
+      targetTag: params.targetTag || params.category,
+      topic: params.title,
+    },
   };
 }
 

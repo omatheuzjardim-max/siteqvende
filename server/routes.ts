@@ -3059,9 +3059,70 @@ export async function registerRoutes(
       });
 
       if (!finalResolution.coverImage || !finalResolution.imageResult) {
+        const rawQueryAttempts = finalResolution.debug?.queryTermsTried || [];
+        const serperAttemptsFlat = rawQueryAttempts.flatMap((q) => q.serper?.attempts || []);
+        const discardReasonTotals = new Map<string, number>();
+        for (const attempt of serperAttemptsFlat) {
+          for (const r of attempt.topDiscardReasons || []) {
+            discardReasonTotals.set(r.reason, (discardReasonTotals.get(r.reason) || 0) + (r.count || 0));
+          }
+        }
+        const imageDebug = {
+          briefSource: finalResolution.briefSource || null,
+          targetTag: finalResolution.debug?.targetTag || seo?.targetTag || post.category || null,
+          subject: finalResolution.imageBrief?.subject || null,
+          searchTerms: Array.isArray(finalResolution.imageBrief?.searchTerms)
+            ? finalResolution.imageBrief.searchTerms
+            : [],
+          serperDiscardSummary: {
+            attempts: serperAttemptsFlat.length,
+            totals: serperAttemptsFlat.reduce(
+              (acc, a) => {
+                acc.totalResults += a.totalResults || 0;
+                acc.missingImageUrl += a.discarded?.missingImageUrl || 0;
+                acc.paidStockBlocked += a.discarded?.paidStockBlocked || 0;
+                acc.domainFiltered += a.discarded?.domainFiltered || 0;
+                acc.lowScoreOrNoSignal += a.discarded?.lowScoreOrNoSignal || 0;
+                acc.excludedByUrl += a.discarded?.excludedByUrl || 0;
+                return acc;
+              },
+              {
+                totalResults: 0,
+                missingImageUrl: 0,
+                paidStockBlocked: 0,
+                domainFiltered: 0,
+                lowScoreOrNoSignal: 0,
+                excludedByUrl: 0,
+              }
+            ),
+            topDiscardReasons: Array.from(discardReasonTotals.entries())
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 10)
+              .map(([reason, count]) => ({ reason, count })),
+          },
+          queriesTried: rawQueryAttempts.map((q) => ({
+            primaryTerm: q.primaryTerm,
+            rotatedTerms: q.rotatedTerms,
+            serperAttempts: (q.serper?.attempts || []).map((a) => ({
+              query: a.query,
+              status: a.status,
+              totalResults: a.totalResults,
+              candidateCounts: a.candidateCounts,
+              discarded: a.discarded,
+              topDiscardReasons: a.topDiscardReasons,
+              selected: a.selected || null,
+              httpStatus: a.httpStatus || null,
+              apiErrorText: a.apiErrorText || null,
+              exceptionMessage: a.exceptionMessage || null,
+            })),
+            unsplashAttempted: !!q.unsplashAttempted,
+            unsplashMatched: !!q.unsplashMatched,
+          })),
+        };
         return res.status(422).json({
           ok: false,
           message: "Não encontrei imagem relevante no Google (Serper) para este post. Ajuste o título/brief e tente novamente.",
+          imageDebug,
         });
       }
 

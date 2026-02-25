@@ -131,6 +131,39 @@ export interface SerperImage {
   candidatesSnapshot?: { url: string, score: number, reasons: string[] }[]; // New: Top 3 for audit
 }
 
+export interface SerperSearchAttemptDebug {
+  query: string;
+  domainMode: "strict" | "broad";
+  status: "ok" | "no_safe_candidates" | "no_viable_candidates" | "only_excluded_viable" | "api_error" | "exception";
+  httpStatus?: number;
+  totalResults: number;
+  discarded: {
+    missingImageUrl: number;
+    paidStockBlocked: number;
+    domainFiltered: number;
+    lowScoreOrNoSignal: number;
+    excludedByUrl: number;
+  };
+  candidateCounts: {
+    candidateItems: number;
+    safeItems: number;
+    scoredItems: number;
+    viableItems: number;
+  };
+  topDiscardReasons: { reason: string; count: number }[];
+  selected?: {
+    url: string;
+    score: number;
+    reasons: string[];
+  };
+  apiErrorText?: string;
+  exceptionMessage?: string;
+}
+
+export interface SerperSearchDebug {
+  attempts: SerperSearchAttemptDebug[];
+}
+
 function normalizeImageUrlKey(url?: string) {
   if (!url) return "";
   try {
@@ -338,7 +371,7 @@ function calculateScore(item: any, brief: ImageBrief, titleHint?: string): { sco
 export async function searchSerperImage(
   queryOrBrief: string | ImageBrief,
   tags: string[] = [],
-  options?: { excludeUrls?: string[]; domainMode?: "strict" | "broad"; titleHint?: string }
+  options?: { excludeUrls?: string[]; domainMode?: "strict" | "broad"; titleHint?: string; debugCollector?: SerperSearchDebug }
 ): Promise<SerperImage | null> {
   const excluded = new Set((options?.excludeUrls || []).map(normalizeImageUrlKey).filter(Boolean));
   const domainMode = options?.domainMode || "strict";
@@ -386,6 +419,27 @@ export async function searchSerperImage(
       const q = augmentedQuery.trim();
       
       try {
+        const attemptDebug: SerperSearchAttemptDebug = {
+          query: q,
+          domainMode,
+          status: "exception",
+          totalResults: 0,
+          discarded: {
+            missingImageUrl: 0,
+            paidStockBlocked: 0,
+            domainFiltered: 0,
+            lowScoreOrNoSignal: 0,
+            excludedByUrl: 0,
+          },
+          candidateCounts: {
+            candidateItems: 0,
+            safeItems: 0,
+            scoredItems: 0,
+            viableItems: 0,
+          },
+          topDiscardReasons: [],
+        };
+
         const res = await fetch("https://google.serper.dev/images", {
           method: "POST",
           headers: {
@@ -402,12 +456,19 @@ export async function searchSerperImage(
         });
     
         if (!res.ok) {
-          console.error("Serper error:", res.status, await res.text());
+          const apiErrorText = await res.text();
+          console.error("Serper error:", res.status, apiErrorText);
+          attemptDebug.httpStatus = res.status;
+          attemptDebug.status = "api_error";
+          attemptDebug.apiErrorText = apiErrorText.slice(0, 500);
+          options?.debugCollector?.attempts.push(attemptDebug);
           continue; // Try next term
         }
     
         const data: any = await res.json();
         const items: any[] = data?.images || data?.organic || [];
+        attemptDebug.totalResults = items.length;
+        attemptDebug.httpStatus = res.status;
 
         // Debug: Log found domains
         const domains = items.map(it => getHost(it.link || it.pageUrl)).slice(0, 10);
@@ -417,20 +478,32 @@ export async function searchSerperImage(
         const candidateItems = items.filter(it => {
             const img = it.imageUrl || it.image || it.thumbnailUrl;
             const page = it.link || it.pageUrl || "";
-            if (!img) return false;
+            if (!img) {
+              attemptDebug.discarded.missingImageUrl += 1;
+              return false;
+            }
             // Always block paid stock domains (watermark risk), even in broad mode.
-            if (isBlockedPaidStock(img) || isBlockedPaidStock(page)) return false;
+            if (isBlockedPaidStock(img) || isBlockedPaidStock(page)) {
+              attemptDebug.discarded.paidStockBlocked += 1;
+              return false;
+            }
             return true;
         });
+        attemptDebug.candidateCounts.candidateItems = candidateItems.length;
 
         const safeItems = (domainMode === "broad" ? candidateItems : candidateItems.filter(it => {
             const img = it.imageUrl || it.image || it.thumbnailUrl;
             const page = it.link || it.pageUrl;
-            return (img && isAllowedForBrief(img, brief)) || (page && isAllowedForBrief(page, brief));
+            const allowed = (img && isAllowedForBrief(img, brief)) || (page && isAllowedForBrief(page, brief));
+            if (!allowed) attemptDebug.discarded.domainFiltered += 1;
+            return allowed;
         }));
+        attemptDebug.candidateCounts.safeItems = safeItems.length;
 
         if (safeItems.length === 0) {
             console.log(`Serper: No safe images found for '${q}'.`);
+            attemptDebug.status = "no_safe_candidates";
+            options?.debugCollector?.attempts.push(attemptDebug);
             continue;
         }
 
@@ -439,18 +512,49 @@ export async function searchSerperImage(
             const { score, reasons, positiveSignals } = calculateScore(item, brief, options?.titleHint);
             return { item, score, reasons, positiveSignals };
         });
+        attemptDebug.candidateCounts.scoredItems = scoredItems.length;
 
         // 3. Sort by Score (Desc)
         scoredItems.sort((a, b) => b.score - a.score);
 
         // 4. Pick Best excluding URLs already in use/current post image
         const viableItems = scoredItems.filter((si) => si.score >= 4 && si.positiveSignals > 0);
+        attemptDebug.candidateCounts.viableItems = viableItems.length;
+        attemptDebug.discarded.lowScoreOrNoSignal = Math.max(0, scoredItems.length - viableItems.length);
 
         const bestNonExcluded = viableItems.find((si) => {
           const u = si.item.imageUrl || si.item.image || si.item.thumbnailUrl;
           return !excluded.has(normalizeImageUrlKey(u));
         });
+        attemptDebug.discarded.excludedByUrl = viableItems.filter((si) => {
+          const u = si.item.imageUrl || si.item.image || si.item.thumbnailUrl;
+          return excluded.has(normalizeImageUrlKey(u));
+        }).length;
         const best = bestNonExcluded || (excluded.size === 0 ? viableItems[0] || null : null);
+
+        const discardReasonCounter = new Map<string, number>();
+        for (const si of scoredItems) {
+          const u = si.item.imageUrl || si.item.image || si.item.thumbnailUrl;
+          const excludedUrl = excluded.has(normalizeImageUrlKey(u));
+          if (si.score >= 4 && si.positiveSignals > 0 && !excludedUrl && best && (si.item === best.item)) continue;
+
+          if (excludedUrl) {
+            discardReasonCounter.set("URL já usada/excluída", (discardReasonCounter.get("URL já usada/excluída") || 0) + 1);
+            continue;
+          }
+          if (!(si.score >= 4 && si.positiveSignals > 0)) {
+            for (const reason of si.reasons || []) {
+              discardReasonCounter.set(reason, (discardReasonCounter.get(reason) || 0) + 1);
+            }
+            if (!si.reasons?.length) {
+              discardReasonCounter.set("Score insuficiente", (discardReasonCounter.get("Score insuficiente") || 0) + 1);
+            }
+          }
+        }
+        attemptDebug.topDiscardReasons = Array.from(discardReasonCounter.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 8)
+          .map(([reason, count]) => ({ reason, count }));
         
         if (best) {
             const pick = best.item;
@@ -460,6 +564,13 @@ export async function searchSerperImage(
             const creditHost = getHost(creditLink) || "Fonte";
             
             const reasoning = `Score: ${best.score}. ${best.reasons.join(", ")}`;
+            attemptDebug.status = "ok";
+            attemptDebug.selected = {
+              url: imageUrl,
+              score: best.score,
+              reasons: best.reasons,
+            };
+            options?.debugCollector?.attempts.push(attemptDebug);
 
             return {
               url: imageUrl,
@@ -479,15 +590,40 @@ export async function searchSerperImage(
 
         if (!best && excluded.size > 0) {
             console.log(`Serper: only excluded candidates matched for '${q}'. Trying next term.`);
+            attemptDebug.status = viableItems.length > 0 ? "only_excluded_viable" : "no_viable_candidates";
+            options?.debugCollector?.attempts.push(attemptDebug);
             continue;
         }
         if (!best) {
             console.log(`Serper: no sufficiently relevant safe image for '${q}'. Trying next term/fallback.`);
+            attemptDebug.status = "no_viable_candidates";
+            options?.debugCollector?.attempts.push(attemptDebug);
             continue;
         }
 
       } catch (error) {
           console.error("Serper exception:", error);
+          options?.debugCollector?.attempts.push({
+            query: q,
+            domainMode,
+            status: "exception",
+            totalResults: 0,
+            discarded: {
+              missingImageUrl: 0,
+              paidStockBlocked: 0,
+              domainFiltered: 0,
+              lowScoreOrNoSignal: 0,
+              excludedByUrl: 0,
+            },
+            candidateCounts: {
+              candidateItems: 0,
+              safeItems: 0,
+              scoredItems: 0,
+              viableItems: 0,
+            },
+            topDiscardReasons: [],
+            exceptionMessage: error instanceof Error ? error.message : String(error),
+          });
       }
   }
 
