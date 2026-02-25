@@ -48,6 +48,7 @@ export default function AdminSettings() {
     fallback2: false,
   });
   const [showSerperKey, setShowSerperKey] = useState(false);
+  const SERPER_ENV_PLACEHOLDER = "Chave ativa via ENV (não exibida)";
 
   const { data: serverAiConfig, isLoading: isLoadingConfig } = useQuery<AIConfig>({
     queryKey: ['settings', 'ai_config'],
@@ -120,10 +121,36 @@ export default function AdminSettings() {
       if (serverSerper) {
         setSerperKey(serverSerper);
       } else if (serperStatus?.source === 'env') {
-        setSerperKey("Chave ativa via ENV (não exibida)");
+        setSerperKey(SERPER_ENV_PLACEHOLDER);
       }
     }
   }, [serverSerper, serperStatus, serperKey]);
+
+  const handleToggleSerperVisibility = async () => {
+    const nextVisible = !showSerperKey;
+    if (
+      nextVisible &&
+      serperStatus?.source === "env" &&
+      serperKey === SERPER_ENV_PLACEHOLDER
+    ) {
+      try {
+        const res = await fetch("/api/admin/serper-reveal");
+        const data = await res.json();
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.message || "Falha ao revelar chave do Serper");
+        }
+        setSerperKey(typeof data?.key === "string" ? data.key : "");
+      } catch (error) {
+        toast({
+          title: "Erro ao revelar chave",
+          description: (error as Error).message,
+          variant: "destructive",
+        });
+        return;
+      }
+    }
+    setShowSerperKey(nextVisible);
+  };
   const saveConfigMutation = useMutation({
     mutationFn: async (config: AIConfig) => {
       const res = await fetch("/api/admin/settings/ai_config", {
@@ -457,7 +484,7 @@ export default function AdminSettings() {
                     />
                     <button
                       type="button"
-                      onClick={() => setShowSerperKey((prev) => !prev)}
+                      onClick={handleToggleSerperVisibility}
                       className="absolute inset-y-0 right-0 px-3 text-slate-500 hover:text-slate-700"
                       aria-label={showSerperKey ? "Ocultar chave Serper" : "Mostrar chave Serper"}
                       title={showSerperKey ? "Ocultar chave Serper" : "Mostrar chave Serper"}
@@ -472,7 +499,7 @@ export default function AdminSettings() {
                     disabled={
                       saveSerperMutation.isPending ||
                       !serperKey ||
-                      (serperStatus?.source === 'env' && !serverSerper && serperKey === "Chave ativa via ENV (não exibida)") ||
+                      (serperStatus?.source === 'env' && !serverSerper && serperKey === SERPER_ENV_PLACEHOLDER) ||
                       (!!serverSerper && serperKey === serverSerper)
                     }
                     className="w-full md:w-auto"

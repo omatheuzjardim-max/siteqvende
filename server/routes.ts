@@ -2165,6 +2165,22 @@ export async function registerRoutes(
     }
   });
 
+  app.get("/api/admin/serper-reveal", requireAdmin, async (req, res) => {
+    try {
+      const envKey = (process.env.SERPER_API_KEY || "").trim();
+      let dbKey: any = await storage.getSystemSetting("serper_api_key");
+      if (dbKey && typeof dbKey !== "string") {
+        dbKey = dbKey?.key;
+      }
+      const normalizedDbKey = typeof dbKey === "string" ? dbKey.trim() : "";
+      const key = envKey || normalizedDbKey || "";
+      const source = envKey ? "env" : (normalizedDbKey ? "db" : null);
+      res.json({ ok: true, key, source });
+    } catch (error) {
+      res.status(500).json({ ok: false, message: "Erro ao revelar chave do Serper" });
+    }
+  });
+
   app.post("/api/admin/test-ai", requireAdmin, async (req, res) => {
     try {
       const config = req.body as AIConfig;
