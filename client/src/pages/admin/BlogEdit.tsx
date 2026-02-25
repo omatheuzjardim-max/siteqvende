@@ -179,9 +179,22 @@ export default function BlogEdit() {
   });
 
   const [internalLinksInput, setInternalLinksInput] = useState("");
+  type SeoValidationDebug = {
+    headingsDetected?: string[];
+    intents?: {
+      usageOrCaution?: boolean;
+      pitfalls?: boolean;
+    };
+    missingIntents?: string[];
+    acceptedHeadingExamples?: {
+      usageOrCaution?: string[];
+      pitfalls?: string[];
+    };
+  };
   const [seoValidation, setSeoValidation] = useState<{
     errors: string[];
     warnings: string[];
+    debug?: SeoValidationDebug | null;
   } | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [persistedPostQuality, setPersistedPostQuality] = useState<PostQuality | null>(null);
@@ -413,18 +426,21 @@ export default function BlogEdit() {
       if (seo?.validationErrors && Array.isArray(seo.validationErrors) && seo.validationErrors.length > 0) {
         setSeoValidation({
           errors: seo.validationErrors,
-          warnings: Array.isArray(seo?.validationWarnings) ? seo.validationWarnings : []
+          warnings: Array.isArray(seo?.validationWarnings) ? seo.validationWarnings : [],
+          debug: seo?.validationDebug && typeof seo.validationDebug === "object" ? seo.validationDebug : null,
         });
       } else if (post.status === 'review') {
          // Fallback if status is review but no explicit errors found
          setSeoValidation({
             errors: ["O post foi marcado para revisão, mas nenhum erro específico foi registrado nos metadados."],
-            warnings: Array.isArray(seo?.validationWarnings) ? seo.validationWarnings : []
+            warnings: Array.isArray(seo?.validationWarnings) ? seo.validationWarnings : [],
+            debug: seo?.validationDebug && typeof seo.validationDebug === "object" ? seo.validationDebug : null,
          });
       } else if (Array.isArray(seo?.validationWarnings) && seo.validationWarnings.length > 0) {
         setSeoValidation({
           errors: [],
-          warnings: seo.validationWarnings
+          warnings: seo.validationWarnings,
+          debug: seo?.validationDebug && typeof seo.validationDebug === "object" ? seo.validationDebug : null,
         });
       } else {
         setSeoValidation(null);
@@ -573,7 +589,8 @@ export default function BlogEdit() {
         if (data.errors) {
           setSeoValidation({
             errors: data.errors,
-            warnings: data.warnings || []
+            warnings: data.warnings || [],
+            debug: data.debug || null,
           });
           throw new Error("Validação SEO falhou.");
         }
@@ -591,7 +608,7 @@ export default function BlogEdit() {
       queryClient.invalidateQueries({ queryKey: [`/api/admin/blog/posts/${id}`] });
       
       if (data.warnings && data.warnings.length > 0) {
-        setSeoValidation({ errors: [], warnings: data.warnings });
+        setSeoValidation({ errors: [], warnings: data.warnings, debug: null });
       }
       if (data?.post) {
         const publishedQuality = extractPostQuality(data.post.seoParams);
@@ -1044,6 +1061,68 @@ export default function BlogEdit() {
                       <li key={i}>{warn}</li>
                     ))}
                   </ul>
+                </AlertDescription>
+              </Alert>
+            )}
+            {seoValidation.debug && (
+              <Alert className="border-slate-300 bg-slate-50 text-slate-800">
+                <AlertTriangle className="h-4 w-4 text-slate-600" />
+                <AlertTitle className="text-slate-900">Debug de Intenções SEO (Gate)</AlertTitle>
+                <AlertDescription>
+                  <div className="space-y-3 text-xs">
+                    <div>
+                      <div className="font-semibold mb-1">Intenções detectadas</div>
+                      <div className="flex flex-wrap gap-2">
+                        <Badge variant={seoValidation.debug.intents?.usageOrCaution ? "default" : "outline"}>
+                          Contexto de uso: {seoValidation.debug.intents?.usageOrCaution ? "OK" : "Faltando"}
+                        </Badge>
+                        <Badge variant={seoValidation.debug.intents?.pitfalls ? "default" : "outline"}>
+                          Erros/armadilhas: {seoValidation.debug.intents?.pitfalls ? "OK" : "Faltando"}
+                        </Badge>
+                      </div>
+                    </div>
+
+                    {Array.isArray(seoValidation.debug.missingIntents) && seoValidation.debug.missingIntents.length > 0 && (
+                      <div>
+                        <div className="font-semibold mb-1">Intenções faltantes</div>
+                        <ul className="list-disc pl-5">
+                          {seoValidation.debug.missingIntents.map((item, idx) => (
+                            <li key={`missing-${idx}`}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {Array.isArray(seoValidation.debug.headingsDetected) && seoValidation.debug.headingsDetected.length > 0 && (
+                      <div>
+                        <div className="font-semibold mb-1">Headings detectados (h2/h3)</div>
+                        <ul className="list-disc pl-5 max-h-40 overflow-auto">
+                          {seoValidation.debug.headingsDetected.map((h, idx) => (
+                            <li key={`heading-${idx}`}>{h}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <div className="font-semibold mb-1">Exemplos aceitos (contexto de uso)</div>
+                        <ul className="list-disc pl-5">
+                          {(seoValidation.debug.acceptedHeadingExamples?.usageOrCaution || []).map((h, idx) => (
+                            <li key={`usage-example-${idx}`}>{h}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div>
+                        <div className="font-semibold mb-1">Exemplos aceitos (erros/armadilhas)</div>
+                        <ul className="list-disc pl-5">
+                          {(seoValidation.debug.acceptedHeadingExamples?.pitfalls || []).map((h, idx) => (
+                            <li key={`pitfall-example-${idx}`}>{h}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
                 </AlertDescription>
               </Alert>
             )}

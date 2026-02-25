@@ -2917,7 +2917,8 @@ export async function registerRoutes(
         seoParams: {
           ...seoParamsObj,
           validationErrors: validation.errors,
-          validationWarnings: validation.warnings
+          validationWarnings: validation.warnings,
+          validationDebug: validation.debug || null,
         }
       });
       
@@ -2925,7 +2926,8 @@ export async function registerRoutes(
         ok: false, 
         message: "SEO Validation Failed. Post moved to REVIEW status.",
         errors: validation.errors,
-        warnings: validation.warnings
+        warnings: validation.warnings,
+        debug: validation.debug || null,
       });
     }
 
