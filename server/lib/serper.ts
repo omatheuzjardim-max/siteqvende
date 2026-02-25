@@ -2,17 +2,27 @@ import { storage } from "../storage";
 
 let SERPER_KEY: string | undefined = process.env.SERPER_API_KEY;
 const runtimeFetch: typeof fetch | undefined = globalThis.fetch?.bind(globalThis) as any;
+
+function isMaskedSerperPlaceholder(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const v = value.trim().toLowerCase();
+  return v.includes("chave ativa via env") || v.includes("não exibida") || v.includes("nao exibida");
+}
+
 async function getSerperKey(): Promise<string | undefined> {
-  if (SERPER_KEY) return SERPER_KEY;
+  if (SERPER_KEY && !isMaskedSerperPlaceholder(SERPER_KEY)) return SERPER_KEY;
   try {
     const val = await storage.getSystemSetting("serper_api_key");
     if (!val) return undefined;
     if (typeof val === "string") {
+      if (isMaskedSerperPlaceholder(val)) return undefined;
       SERPER_KEY = val;
       return SERPER_KEY;
     }
     if ((val as any).key) {
-      SERPER_KEY = String((val as any).key);
+      const key = String((val as any).key);
+      if (isMaskedSerperPlaceholder(key)) return undefined;
+      SERPER_KEY = key;
       return SERPER_KEY;
     }
     return undefined;

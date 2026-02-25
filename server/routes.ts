@@ -2040,6 +2040,23 @@ export async function registerRoutes(
   app.post("/api/admin/settings/:key", requireAdmin, async (req, res) => {
     try {
       const key = String(req.params.key);
+      if (key === "serper_api_key") {
+        const rawValue =
+          typeof req.body === "string"
+            ? req.body
+            : (typeof req.body?.key === "string" ? req.body.key : "");
+        const normalized = rawValue.trim().toLowerCase();
+        if (
+          normalized.includes("chave ativa via env") ||
+          normalized.includes("não exibida") ||
+          normalized.includes("nao exibida")
+        ) {
+          return res.status(400).json({
+            ok: false,
+            message: "Valor inválido: placeholder de chave não pode ser salvo como SERPER API Key.",
+          });
+        }
+      }
       if (key === "ai_config") {
         console.log("Saving AI Config:", JSON.stringify(req.body, null, 2));
       }
@@ -2152,11 +2169,17 @@ export async function registerRoutes(
 
   app.get("/api/admin/serper-status", requireAdmin, async (req, res) => {
     try {
+      const isMaskedSerperPlaceholder = (value: unknown) => {
+        if (typeof value !== "string") return false;
+        const v = value.trim().toLowerCase();
+        return v.includes("chave ativa via env") || v.includes("não exibida") || v.includes("nao exibida");
+      };
       const envKey = process.env.SERPER_API_KEY;
       let dbKey: any = await storage.getSystemSetting("serper_api_key");
       if (dbKey && typeof dbKey !== "string") {
         dbKey = dbKey?.key;
       }
+      if (isMaskedSerperPlaceholder(dbKey)) dbKey = "";
       const configured = Boolean(envKey) || Boolean(dbKey);
       const source = envKey ? "env" : (dbKey ? "db" : null);
       res.json({ configured, source });

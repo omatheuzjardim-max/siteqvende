@@ -174,19 +174,36 @@ export default function AdminSettings() {
 
   const saveSerperMutation = useMutation({
     mutationFn: async (key: string) => {
+      const normalized = key.trim().toLowerCase();
+      if (
+        normalized.includes("chave ativa via env") ||
+        normalized.includes("não exibida") ||
+        normalized.includes("nao exibida")
+      ) {
+        throw new Error("Valor inválido: placeholder de chave não pode ser salvo.");
+      }
       const res = await fetch("/api/admin/settings/serper_api_key", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ key })
       });
-      if (!res.ok) throw new Error("Falha ao salvar chave Serper");
-      return res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.message || "Falha ao salvar chave Serper");
+      return data;
     },
     onSuccess: () => {
       toast({ title: "Chave Serper salva!", description: "Configuração de imagens atualizada." });
       queryClient.invalidateQueries({ queryKey: ['settings', 'serper_api_key'] });
+      queryClient.invalidateQueries({ queryKey: ['settings', 'serper_status'] });
       setIsDirty(false);
-    }
+    },
+    onError: (error) => {
+      toast({
+        title: "Erro ao salvar chave Serper",
+        description: (error as Error).message,
+        variant: "destructive",
+      });
+    },
   });
 
   const testConnectionMutation = useMutation({
