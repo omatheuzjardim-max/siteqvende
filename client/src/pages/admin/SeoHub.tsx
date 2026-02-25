@@ -32,6 +32,7 @@ type SeoInventory = {
     siteStructureBase: number | null;
     blogEditorialAverage: number | null;
     blogSeoAverage: number | null;
+    gscConnected?: number | null;
   };
   site: {
     infra: {
@@ -90,6 +91,18 @@ type SeoInventory = {
       byCategory: Array<{ category: string; count: number }>;
       byTargetTag: Array<{ tag: string; count: number }>;
     };
+    gscConnected?: {
+      trackedPosts: number;
+      indexedPosts: number;
+      untrackedPosts: number;
+      trackedCoveragePct: number | null;
+      indexedCoveragePct: number | null;
+      totalImpressions28d: number;
+      totalClicks28d: number;
+      avgCtr28d: number | null;
+      avgPosition28d: number | null;
+      statuses: Record<string, number>;
+    };
   };
   diagnostics: {
     totals: { total: number };
@@ -145,6 +158,7 @@ export default function SeoHub() {
     siteStructureBase: null,
     blogEditorialAverage: null,
     blogSeoAverage: null,
+    gscConnected: null,
   };
 
   return (
@@ -189,7 +203,7 @@ export default function SeoHub() {
               </CardContent>
             </Card>
 
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
               <Card>
                 <CardHeader className="pb-3">
                   <CardTitle className="flex items-center gap-2 text-base">
@@ -273,6 +287,37 @@ export default function SeoHub() {
                   </div>
                   <Link href="/admin/seo/blog" className="inline-flex items-center text-xs font-medium text-primary hover:underline">
                     Ver detalhes <ArrowRight className="ml-1 h-3 w-3" />
+                  </Link>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Search className="h-4 w-4 text-primary" />
+                    SEO Conectado (Google)
+                  </CardTitle>
+                  <CardDescription>Acompanhamento manual de indexação e performance</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3 text-sm">
+                  <div className="flex items-center justify-between">
+                    <span>Cobertura (manual)</span>
+                    {scorePill(topScores.gscConnected ?? null)}
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Indexados</span>
+                    <span className="font-medium">
+                      {data.blog.gscConnected?.indexedPosts ?? 0}/{data.blog.totals.published}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    Rastreados: {data.blog.gscConnected?.trackedPosts ?? 0} · Sem acompanhamento: {data.blog.gscConnected?.untrackedPosts ?? data.blog.totals.published}
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    28d: {data.blog.gscConnected?.totalImpressions28d ?? 0} impressões · {data.blog.gscConnected?.totalClicks28d ?? 0} cliques
+                  </div>
+                  <Link href="/admin/seo/blog?status=published" className="inline-flex items-center text-xs font-medium text-primary hover:underline">
+                    Atualizar status/métricas <ArrowRight className="ml-1 h-3 w-3" />
                   </Link>
                 </CardContent>
               </Card>

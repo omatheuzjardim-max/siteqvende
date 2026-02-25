@@ -46,6 +46,14 @@ export const BLOG_POST_STATUSES = [
   { id: "scheduled", label: "Agendado" },
 ] as const;
 
+export const GSC_INDEXATION_STATUSES = [
+  { id: "unknown", label: "Não verificado" },
+  { id: "submitted", label: "Enviado" },
+  { id: "indexed", label: "Indexado" },
+  { id: "not_indexed", label: "Não indexado" },
+  { id: "error", label: "Erro" },
+] as const;
+
 // SEO/editor limits (shared between backend validation and admin UI hints)
 export const SEO_META_LIMITS = {
   titleMax: 60,

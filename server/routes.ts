@@ -16,7 +16,7 @@ import { LRUCache } from "lru-cache";
 import cors from "cors";
 import { fetchWithSecurity } from "./lib/fetcher";
 import { generateToc, injectIdsInContent } from "./lib/blog-utils";
-import { DEFAULT_TIMEZONE, CRON_INTERVAL_MINUTES, MAX_CONCURRENT_AUDITS, CACHE_TTL, CACHE_MAX, RATE_LIMIT_WINDOW, RATE_LIMIT_MAX, BLOG_CATEGORIES } from "@shared/constants";
+import { DEFAULT_TIMEZONE, CRON_INTERVAL_MINUTES, MAX_CONCURRENT_AUDITS, CACHE_TTL, CACHE_MAX, RATE_LIMIT_WINDOW, RATE_LIMIT_MAX, BLOG_CATEGORIES, GSC_INDEXATION_STATUSES } from "@shared/constants";
 import { initScheduler, runAutomationLogic, getSchedulerState, SCHEDULER_DEFAULTS, resetSchedulerState, recalculateNextScheduled, rescheduleSchedulerTimer } from "./blog/scheduler";
 import { DEDUP_CONFIG } from "./blog/dedup";
 import { ERROR_TO_CONTENT_MAP, getRecommendedPostsForError, getDiagnosticFrequencyWeights } from "./blog/analyzer";
@@ -25,6 +25,7 @@ import fs from "fs";
 import path from "path";
 import * as cheerio from "cheerio";
 import { chromium } from "playwright";
+import { getGscEnvConfig, listGscSites, queryGscPagePerformance, resolveGscSiteUrlOverride } from "./lib/gsc";
 
 declare module "express-session" {
   interface SessionData {
@@ -94,6 +95,31 @@ const parseSeoParamsObject = (value: any): Record<string, any> => {
     try { return JSON.parse(value); } catch { return {}; }
   }
   return typeof value === "object" ? value : {};
+};
+
+const GSC_STATUS_SET = new Set(GSC_INDEXATION_STATUSES.map((s) => s.id));
+const normalizeGscStatus = (value: any): string => {
+  const raw = String(value || "").trim();
+  return GSC_STATUS_SET.has(raw) ? raw : "unknown";
+};
+
+const parseGscTracking = (seoParams: any) => {
+  const seo = parseSeoParamsObject(seoParams);
+  const gsc = (seo && typeof seo.gsc === "object" && seo.gsc) ? seo.gsc : {};
+  const toNumber = (v: any) => {
+    if (v === "" || v === null || v === undefined) return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  return {
+    indexationStatus: normalizeGscStatus(gsc.indexationStatus),
+    lastCheckedAt: typeof gsc.lastCheckedAt === "string" ? gsc.lastCheckedAt : null,
+    impressions28d: toNumber(gsc.impressions28d),
+    clicks28d: toNumber(gsc.clicks28d),
+    ctr28d: toNumber(gsc.ctr28d),
+    avgPosition28d: toNumber(gsc.avgPosition28d),
+    notes: typeof gsc.notes === "string" ? gsc.notes : "",
+  };
 };
 
 const withPostQuality = <T extends { seoParams?: any }>(post: T | undefined | null): T | undefined => {
@@ -577,7 +603,6 @@ export async function registerRoutes(
       const seoCoreRoutes = ["/", "/avaliar", "/blog"];
       const staticRouteCount = seoCoreRoutes.length;
       const sitemapUrlCount = staticRouteCount + categoryCount + publishedPosts.length;
-
       const redirectCount = Object.keys(redirects || {}).filter((k) => String(k || "").trim()).length;
       const tombstoneCount = Array.isArray(deletedSlugs)
         ? deletedSlugs.filter((entry) => {
@@ -612,8 +637,8 @@ export async function registerRoutes(
           code: "base_url_missing",
           message: "PUBLIC_BASE_URL / SITE_URL não configurado. Canonicals podem ficar incorretos em produção.",
           action: "Defina PUBLIC_BASE_URL e SITE_URL no ambiente de produção (Railway).",
-          actionHref: "/admin/configuracoes",
-          actionLabel: "Abrir Configurações",
+          actionHref: "/admin/seo/indexacao",
+          actionLabel: "Abrir Indexação",
         });
       }
 
@@ -791,6 +816,45 @@ export async function registerRoutes(
       };
 
       const publishedPostCount = publishedPosts.length;
+      const publishedGscRows = publishedPosts.map((p) => parseGscTracking(p.seoParams));
+      const hasManualGscTracking = (gsc: ReturnType<typeof parseGscTracking>) =>
+        gsc.indexationStatus !== "unknown" ||
+        !!gsc.lastCheckedAt ||
+        gsc.impressions28d !== null ||
+        gsc.clicks28d !== null ||
+        gsc.ctr28d !== null ||
+        gsc.avgPosition28d !== null ||
+        !!String(gsc.notes || "").trim();
+      const gscTrackedRows = publishedGscRows.filter(hasManualGscTracking);
+      const gscIndexedRows = publishedGscRows.filter((g) => g.indexationStatus === "indexed");
+      const gscStatusCounts = publishedGscRows.reduce((acc, g) => {
+        acc[g.indexationStatus] = (acc[g.indexationStatus] || 0) + 1;
+        return acc;
+      }, {} as Record<string, number>);
+      const gscTotalImpressions28d = publishedGscRows.reduce((sum, g) => sum + (g.impressions28d || 0), 0);
+      const gscTotalClicks28d = publishedGscRows.reduce((sum, g) => sum + (g.clicks28d || 0), 0);
+      const gscAvgCtr28d = gscTotalImpressions28d > 0
+        ? clampPct((gscTotalClicks28d / gscTotalImpressions28d) * 100)
+        : null;
+      const gscAvgPositionRows = publishedGscRows.filter((g) => typeof g.avgPosition28d === "number");
+      const gscAvgPosition28d = gscAvgPositionRows.length > 0
+        ? Number((gscAvgPositionRows.reduce((sum, g) => sum + (g.avgPosition28d || 0), 0) / gscAvgPositionRows.length).toFixed(1))
+        : null;
+      const gscTrackedCoveragePct = publishedPostCount > 0 ? clampPct((gscTrackedRows.length / publishedPostCount) * 100) : null;
+      const gscIndexedCoveragePct = publishedPostCount > 0 ? clampPct((gscIndexedRows.length / publishedPostCount) * 100) : null;
+
+      if (publishedPostCount > 0 && gscTrackedRows.length === 0) {
+        alerts.push({
+          severity: "low",
+          domain: "blog",
+          code: "gsc_tracking_not_started",
+          message: "Nenhum post publicado tem acompanhamento manual de indexação/performance (SEO Conectado).",
+          action: "Preencha status de indexação e métricas 28d nos posts prioritários para fechar o ciclo SEO -> Google.",
+          actionHref: "/admin/seo/blog?status=published&gscStatus=unknown",
+          actionLabel: "Abrir SEO do Blog",
+        });
+      }
+
       const blogCoverageMetaTitlePct = publishedPostCount
         ? clampPct((publishedPosts.filter((p) => !!String(p.metaTitle || "").trim()).length / publishedPostCount) * 100)
         : null;
@@ -822,6 +886,11 @@ export async function registerRoutes(
         typeof siteStructureBaseScore === "number" && typeof avgScore(blogScoreValues) === "number"
           ? clampPct(siteStructureBaseScore * 0.45 + avgScore(blogScoreValues)! * 0.55)
           : (typeof avgScore(blogScoreValues) === "number" ? avgScore(blogScoreValues)! : siteStructureBaseScore);
+      const gscConnectedScore = weightedPct([
+        { value: gscTrackedCoveragePct, weight: 45 },
+        { value: gscIndexedCoveragePct, weight: 45 },
+        { value: gscTotalImpressions28d > 0, weight: 10 },
+      ]);
 
       const inventory = {
         generatedAt: new Date().toISOString(),
@@ -831,6 +900,7 @@ export async function registerRoutes(
           siteStructureBase: siteStructureBaseScore,
           blogEditorialAverage: avgScore(blogScoreValues),
           blogSeoAverage: avgScore(blogSeoValues),
+          gscConnected: gscConnectedScore,
         },
         site: {
           infra: {
@@ -915,6 +985,18 @@ export async function registerRoutes(
               .sort((a, b) => b.count - a.count)
               .slice(0, 30),
           },
+          gscConnected: {
+            trackedPosts: gscTrackedRows.length,
+            indexedPosts: gscIndexedRows.length,
+            untrackedPosts: Math.max(0, publishedPostCount - gscTrackedRows.length),
+            trackedCoveragePct: gscTrackedCoveragePct,
+            indexedCoveragePct: gscIndexedCoveragePct,
+            totalImpressions28d: gscTotalImpressions28d,
+            totalClicks28d: gscTotalClicks28d,
+            avgCtr28d: gscAvgCtr28d,
+            avgPosition28d: gscAvgPosition28d,
+            statuses: gscStatusCounts,
+          },
         },
         diagnostics: {
           totals: {
@@ -956,6 +1038,7 @@ export async function registerRoutes(
       const statusFilter = String(req.query.status || "all").trim();
       const categoryFilter = String(req.query.category || "all").trim();
       const tagFilter = String(req.query.tag || "all").trim();
+      const gscStatusFilter = String(req.query.gscStatus || "all").trim();
       const issueFieldFilter = String(req.query.issueField || "all").trim();
       const issueStatusFilter = String(req.query.issueStatus || "all").trim();
       const minScoreRaw = Number(req.query.minScore ?? "");
@@ -975,6 +1058,7 @@ export async function registerRoutes(
           const quality = evaluatePostQuality(post as any);
           const seo = parseSeoParamsObject(post.seoParams);
           const targetTag = String(seo?.targetTag || "").trim();
+          const gsc = parseGscTracking(seo);
           const issues = Object.values(quality.fieldScores || {})
             .flatMap((field: any) =>
               (field.checks || [])
@@ -995,6 +1079,7 @@ export async function registerRoutes(
             status: post.status,
             category: post.category,
             targetTag,
+            gsc,
             publishedAt: post.publishedAt,
             updatedAt: post.updatedAt,
             scores: quality.scores,
@@ -1011,6 +1096,7 @@ export async function registerRoutes(
 
       const filtered = rows.filter((row) => {
         if (tagFilter !== "all" && row.targetTag !== tagFilter) return false;
+        if (gscStatusFilter !== "all" && row.gsc?.indexationStatus !== gscStatusFilter) return false;
         if (minScore !== null && (row.scores?.final ?? 0) < minScore) return false;
         if (issueFieldFilter !== "all") {
           const fieldScore = (row.quality?.fieldScores as any)?.[issueFieldFilter];
@@ -1046,6 +1132,9 @@ export async function registerRoutes(
         targetTags: Array.from(new Set(sourceForFacets.map((r) => String(r.targetTag || "").trim()).filter(Boolean)))
           .sort((a, b) => a.localeCompare(b, "pt-BR"))
           .map((value) => ({ value, count: sourceForFacets.filter((r) => r.targetTag === value).length })),
+        gscStatuses: Array.from(new Set(sourceForFacets.map((r) => String(r.gsc?.indexationStatus || "").trim()).filter(Boolean)))
+          .sort((a, b) => a.localeCompare(b, "pt-BR"))
+          .map((value) => ({ value, count: sourceForFacets.filter((r) => r.gsc?.indexationStatus === value).length })),
         issueFields: Array.from(
           sourceForFacets.reduce((acc, r) => {
             Object.values((r.quality?.fieldScores || {}) as any).forEach((field: any) => {
@@ -1070,6 +1159,10 @@ export async function registerRoutes(
         averageDepth: avg(filtered.map((r) => Number(r.scores?.depth ?? 0))),
         withBlockers: filtered.filter((r) => r.blockersCount > 0).length,
         withWarnings: filtered.filter((r) => r.warningsCount > 0).length,
+        trackedInGsc: filtered.filter((r) => r.gsc?.indexationStatus && r.gsc.indexationStatus !== "unknown").length,
+        indexedInGsc: filtered.filter((r) => r.gsc?.indexationStatus === "indexed").length,
+        totalImpressions28d: filtered.reduce((acc, r) => acc + Number(r.gsc?.impressions28d || 0), 0),
+        totalClicks28d: filtered.reduce((acc, r) => acc + Number(r.gsc?.clicks28d || 0), 0),
       };
 
       res.json({
@@ -1077,6 +1170,7 @@ export async function registerRoutes(
           status: statusFilter,
           category: categoryFilter,
           tag: tagFilter,
+          gscStatus: gscStatusFilter,
           issueField: issueFieldFilter,
           issueStatus: issueStatusFilter,
           minScore,
@@ -1092,6 +1186,7 @@ export async function registerRoutes(
           status: r.status,
           category: r.category,
           targetTag: r.targetTag || null,
+          gsc: r.gsc,
           publishedAt: r.publishedAt,
           updatedAt: r.updatedAt,
           scores: r.scores,
@@ -1797,6 +1892,133 @@ export async function registerRoutes(
     }
   });
 
+  app.get("/api/admin/seo/gsc/status", requireAdmin, async (req, res) => {
+    try {
+      const cfg = getGscEnvConfig();
+      const serviceAccountEmail = cfg.serviceAccount?.client_email || null;
+      const maskedEmail = serviceAccountEmail
+        ? serviceAccountEmail.replace(/^(.{2}).+(@.*)$/, "$1***$2")
+        : null;
+      res.json({
+        ok: true,
+        configured: !!cfg.serviceAccount,
+        siteUrl: resolveGscSiteUrlOverride(cfg.siteUrl),
+        serviceAccountEmail: maskedEmail,
+        authMode: "service_account",
+      });
+    } catch (error) {
+      console.error("GSC Status Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao verificar status do GSC." });
+    }
+  });
+
+  app.get("/api/admin/seo/gsc/properties", requireAdmin, async (req, res) => {
+    try {
+      const cfg = getGscEnvConfig();
+      if (!cfg.serviceAccount) {
+        return res.status(400).json({
+          ok: false,
+          message: "GSC não configurado. Defina GSC_SERVICE_ACCOUNT_JSON (ou email/private key) e GSC_SITE_URL.",
+        });
+      }
+      const sites = await listGscSites();
+      res.json({
+        ok: true,
+        configured: true,
+        configuredSiteUrl: resolveGscSiteUrlOverride(cfg.siteUrl),
+        sites: sites.map((s) => ({
+          siteUrl: s.siteUrl,
+          permissionLevel: s.permissionLevel || null,
+          isConfigured: resolveGscSiteUrlOverride(s.siteUrl) === resolveGscSiteUrlOverride(cfg.siteUrl),
+        })),
+      });
+    } catch (error) {
+      console.error("GSC Properties Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao listar propriedades do Search Console." });
+    }
+  });
+
+  app.post("/api/admin/blog/posts/:id/gsc/fetch-google", requireAdmin, async (req, res) => {
+    try {
+      const id = parseInt(String(req.params.id));
+      if (isNaN(id)) return res.status(400).json({ ok: false, message: "ID inválido" });
+
+      const post = await storage.getBlogPost(id);
+      if (!post) return res.status(404).json({ ok: false, message: "Post não encontrado" });
+
+      const cfg = getGscEnvConfig();
+      if (!cfg.serviceAccount) {
+        return res.status(400).json({
+          ok: false,
+          message: "GSC não configurado. Use Service Account (GSC_SERVICE_ACCOUNT_JSON ou email/private key) e GSC_SITE_URL.",
+        });
+      }
+      const siteUrl = resolveGscSiteUrlOverride(cfg.siteUrl);
+      if (!siteUrl) {
+        return res.status(400).json({ ok: false, message: "GSC_SITE_URL não configurado." });
+      }
+
+      const publicBaseUrl = (process.env.PUBLIC_BASE_URL || process.env.SITE_URL || "").replace(/\/+$/, "");
+      const baseForPage = publicBaseUrl || siteUrl.replace(/\/+$/, "");
+      const pageUrl = `${baseForPage}/blog/${post.slug}`;
+
+      const now = new Date();
+      const endDate = now.toISOString().slice(0, 10);
+      const start = new Date(now);
+      start.setDate(start.getDate() - 28);
+      const startDate = start.toISOString().slice(0, 10);
+
+      const result = await queryGscPagePerformance({
+        siteUrl,
+        pageUrl,
+        startDate,
+        endDate,
+      });
+
+      const currentSeo = parseSeoParamsObject(post.seoParams);
+      const currentGsc = parseGscTracking(currentSeo);
+      const nextGsc = {
+        ...currentGsc,
+        lastCheckedAt: new Date().toISOString(),
+        impressions28d: result.impressions,
+        clicks28d: result.clicks,
+        ctr28d: Number(result.ctr.toFixed(2)),
+        avgPosition28d: result.position,
+        indexationStatus:
+          result.impressions > 0
+            ? "indexed"
+            : (currentGsc.indexationStatus === "unknown" ? "submitted" : currentGsc.indexationStatus),
+      };
+
+      const updated = await storage.updateBlogPost(id, {
+        seoParams: {
+          ...currentSeo,
+          gsc: nextGsc,
+        },
+      } as any);
+
+      return res.json({
+        ok: true,
+        message: result.found
+          ? "Dados do Google Search Console sincronizados."
+          : "Nenhum dado encontrado para a URL no período (mantido como enviado/não verificado).",
+        post: withPostQuality(updated),
+        gsc: nextGsc,
+        source: {
+          provider: "google_search_console",
+          siteUrl,
+          pageUrl,
+          startDate,
+          endDate,
+          found: result.found,
+        },
+      });
+    } catch (error) {
+      console.error("Fetch Google GSC For Post Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao buscar dados no Google Search Console." });
+    }
+  });
+
   app.get("/api/admin/settings/:key", requireAdmin, async (req, res) => {
     try {
       const val = await storage.getSystemSetting(String(req.params.key));
@@ -2483,6 +2705,62 @@ export async function registerRoutes(
     const updated = await storage.updateBlogPost(id, updates);
     if (!updated) return res.status(404).json({ ok: false, message: "Post não encontrado" });
     res.json(withPostQuality(updated));
+  });
+
+  app.patch("/api/admin/blog/posts/:id/gsc", requireAdmin, async (req, res) => {
+    try {
+      const id = parseInt(String(req.params.id));
+      if (isNaN(id)) return res.status(400).json({ ok: false, message: "ID inválido" });
+
+      const post = await storage.getBlogPost(id);
+      if (!post) return res.status(404).json({ ok: false, message: "Post não encontrado" });
+
+      const schema = z.object({
+        indexationStatus: z.string().optional(),
+        lastCheckedAt: z.string().datetime().nullable().optional(),
+        impressions28d: z.number().min(0).nullable().optional(),
+        clicks28d: z.number().min(0).nullable().optional(),
+        ctr28d: z.number().min(0).max(100).nullable().optional(),
+        avgPosition28d: z.number().min(0).nullable().optional(),
+        notes: z.string().max(2000).nullable().optional(),
+      });
+      const parsed = schema.safeParse(req.body || {});
+      if (!parsed.success) {
+        return res.status(400).json({ ok: false, message: "Dados GSC inválidos" });
+      }
+
+      const currentSeo = parseSeoParamsObject(post.seoParams);
+      const currentGsc = parseGscTracking(currentSeo);
+      const payload = parsed.data;
+
+      const nextGsc = {
+        ...currentGsc,
+        ...(payload.indexationStatus !== undefined ? { indexationStatus: normalizeGscStatus(payload.indexationStatus) } : {}),
+        ...(payload.lastCheckedAt !== undefined ? { lastCheckedAt: payload.lastCheckedAt } : {}),
+        ...(payload.impressions28d !== undefined ? { impressions28d: payload.impressions28d } : {}),
+        ...(payload.clicks28d !== undefined ? { clicks28d: payload.clicks28d } : {}),
+        ...(payload.ctr28d !== undefined ? { ctr28d: payload.ctr28d } : {}),
+        ...(payload.avgPosition28d !== undefined ? { avgPosition28d: payload.avgPosition28d } : {}),
+        ...(payload.notes !== undefined ? { notes: payload.notes || "" } : {}),
+      };
+
+      const updated = await storage.updateBlogPost(id, {
+        seoParams: {
+          ...currentSeo,
+          gsc: nextGsc,
+        },
+      } as any);
+
+      return res.json({
+        ok: true,
+        message: "Dados de indexação/performance atualizados.",
+        post: withPostQuality(updated),
+        gsc: nextGsc,
+      });
+    } catch (error) {
+      console.error("Update GSC Tracking Error:", error);
+      return res.status(500).json({ ok: false, message: "Erro ao atualizar dados de indexação/performance." });
+    }
   });
 
   app.post("/api/admin/blog/posts/bulk-delete", requireAdmin, async (req, res) => {

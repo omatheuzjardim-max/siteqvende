@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ExternalLink, Filter, Search, ShieldAlert } from "lucide-react";
+import { GSC_INDEXATION_STATUSES } from "@shared/constants";
 
 type SeoBlogRow = {
   id: number;
@@ -16,6 +17,15 @@ type SeoBlogRow = {
   status: string;
   category: string;
   targetTag: string | null;
+  gsc: {
+    indexationStatus: string;
+    lastCheckedAt: string | null;
+    impressions28d: number | null;
+    clicks28d: number | null;
+    ctr28d: number | null;
+    avgPosition28d: number | null;
+    notes: string;
+  };
   publishedAt: string | null;
   updatedAt: string | null;
   scores: {
@@ -35,6 +45,7 @@ type SeoBlogResponse = {
     status: string;
     category: string;
     tag: string;
+    gscStatus?: string;
     issueField?: string;
     issueStatus?: string;
     minScore: number | null;
@@ -51,11 +62,16 @@ type SeoBlogResponse = {
     averageDepth: number | null;
     withBlockers: number;
     withWarnings: number;
+    trackedInGsc?: number;
+    indexedInGsc?: number;
+    totalImpressions28d?: number;
+    totalClicks28d?: number;
   };
   facets: {
     statuses: Array<{ value: string; count: number }>;
     categories: Array<{ value: string; count: number }>;
     targetTags: Array<{ value: string; count: number }>;
+    gscStatuses: Array<{ value: string; count: number }>;
     issueFields: Array<{ value: string; label: string; count: number }>;
   };
   rows: SeoBlogRow[];
@@ -84,11 +100,17 @@ function formatDate(value: string | null) {
   return date.toLocaleDateString("pt-BR");
 }
 
+function gscStatusLabel(value: string | null | undefined) {
+  const found = GSC_INDEXATION_STATUSES.find((s) => s.id === value);
+  return found?.label || "Não verificado";
+}
+
 export default function SeoBlog() {
   const initialParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
   const [status, setStatus] = useState(initialParams.get("status") || "all");
   const [category, setCategory] = useState(initialParams.get("category") || "all");
   const [tag, setTag] = useState(initialParams.get("tag") || "all");
+  const [gscStatus, setGscStatus] = useState(initialParams.get("gscStatus") || "all");
   const [issueField, setIssueField] = useState(initialParams.get("issueField") || "all");
   const [issueStatus, setIssueStatus] = useState(initialParams.get("issueStatus") || "all");
   const [minScore, setMinScore] = useState(initialParams.get("minScore") || "all");
@@ -99,13 +121,14 @@ export default function SeoBlog() {
     if (status !== "all") params.set("status", status);
     if (category !== "all") params.set("category", category);
     if (tag !== "all") params.set("tag", tag);
+    if (gscStatus !== "all") params.set("gscStatus", gscStatus);
     if (issueField !== "all") params.set("issueField", issueField);
     if (issueStatus !== "all") params.set("issueStatus", issueStatus);
     if (minScore !== "all") params.set("minScore", minScore);
     if (search.trim()) params.set("search", search.trim());
     params.set("limit", "200");
     return params.toString();
-  }, [status, category, tag, issueField, issueStatus, minScore, search]);
+  }, [status, category, tag, gscStatus, issueField, issueStatus, minScore, search]);
 
   const { data, isLoading, error, refetch, isFetching } = useQuery<SeoBlogResponse>({
     queryKey: [`/api/admin/seo/blog${queryString ? `?${queryString}` : ""}`],
@@ -133,7 +156,7 @@ export default function SeoBlog() {
             <CardDescription>Filtros enviados ao endpoint `/api/admin/seo/blog`</CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-6">
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-7">
               <div className="space-y-1">
                 <label className="text-xs font-medium text-slate-600">Buscar</label>
                 <div className="relative">
@@ -209,6 +232,18 @@ export default function SeoBlog() {
                 </Select>
               </div>
               <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-600">Indexação (GSC manual)</label>
+                <Select value={gscStatus} onValueChange={setGscStatus}>
+                  <SelectTrigger><SelectValue placeholder="Todos" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Todos</SelectItem>
+                    {(data?.facets.gscStatuses || []).map((item) => (
+                      <SelectItem key={item.value} value={item.value}>{gscStatusLabel(item.value)} ({item.count})</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
                 <label className="text-xs font-medium text-slate-600">Severidade da pendência</label>
                 <Select value={issueStatus} onValueChange={setIssueStatus}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
@@ -228,13 +263,15 @@ export default function SeoBlog() {
 
         {data && (
           <>
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-8">
               <Card><CardContent className="pt-6"><div className="text-xs text-slate-500">Posts no escopo</div><div className="text-2xl font-bold">{data.summary.filteredRows}</div></CardContent></Card>
               <Card><CardContent className="pt-6"><div className="text-xs text-slate-500">Média final</div><div className="text-2xl font-bold">{data.summary.averageFinal ?? "-"}<span className="text-sm text-slate-500">/100</span></div></CardContent></Card>
               <Card><CardContent className="pt-6"><div className="text-xs text-slate-500">SEO</div><div className="text-2xl font-bold">{data.summary.averageSeo ?? "-"}<span className="text-sm text-slate-500">/100</span></div></CardContent></Card>
               <Card><CardContent className="pt-6"><div className="text-xs text-slate-500">Naturalidade</div><div className="text-2xl font-bold">{data.summary.averageEditorial ?? "-"}<span className="text-sm text-slate-500">/100</span></div></CardContent></Card>
               <Card><CardContent className="pt-6"><div className="text-xs text-slate-500">Profundidade</div><div className="text-2xl font-bold">{data.summary.averageDepth ?? "-"}<span className="text-sm text-slate-500">/100</span></div></CardContent></Card>
               <Card><CardContent className="pt-6"><div className="text-xs text-slate-500">Blockers / Warnings</div><div className="text-2xl font-bold">{data.summary.withBlockers}/{data.summary.withWarnings}</div></CardContent></Card>
+              <Card><CardContent className="pt-6"><div className="text-xs text-slate-500">Indexados (manual)</div><div className="text-2xl font-bold">{data.summary.indexedInGsc ?? 0}<span className="text-sm text-slate-500">/{data.summary.trackedInGsc ?? 0}</span></div></CardContent></Card>
+              <Card><CardContent className="pt-6"><div className="text-xs text-slate-500">Impr./Cliques 28d</div><div className="text-2xl font-bold">{data.summary.totalImpressions28d ?? 0}<span className="text-sm text-slate-500">/{data.summary.totalClicks28d ?? 0}</span></div></CardContent></Card>
             </div>
 
             <Card>
@@ -246,13 +283,14 @@ export default function SeoBlog() {
               </CardHeader>
               <CardContent>
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[1100px] text-sm">
+                  <table className="w-full min-w-[1280px] text-sm">
                     <thead className="text-left text-xs uppercase tracking-wide text-slate-500">
                       <tr className="border-b">
                         <th className="py-2 pr-3">Post</th>
                         <th className="py-2 pr-3">Status</th>
                         <th className="py-2 pr-3">Categoria</th>
                         <th className="py-2 pr-3">Tag</th>
+                        <th className="py-2 pr-3">Indexação (GSC)</th>
                         <th className="py-2 pr-3">Scores</th>
                         <th className="py-2 pr-3">Pendências</th>
                         <th className="py-2 pr-3">Datas</th>
@@ -262,7 +300,7 @@ export default function SeoBlog() {
                     <tbody>
                       {data.rows.length === 0 ? (
                         <tr>
-                          <td colSpan={8} className="py-6 text-center text-slate-500">Nenhum post no filtro atual.</td>
+                          <td colSpan={9} className="py-6 text-center text-slate-500">Nenhum post no filtro atual.</td>
                         </tr>
                       ) : (
                         data.rows.map((row) => (
@@ -277,6 +315,17 @@ export default function SeoBlog() {
                             <td className="py-3 pr-3 text-slate-700">{row.category || "—"}</td>
                             <td className="py-3 pr-3">
                               {row.targetTag ? <Badge variant="secondary">{row.targetTag}</Badge> : <span className="text-slate-400">—</span>}
+                            </td>
+                            <td className="py-3 pr-3">
+                              <div className="space-y-1 text-xs">
+                                <Badge variant="outline" className="whitespace-nowrap">{gscStatusLabel(row.gsc?.indexationStatus)}</Badge>
+                                <div className="text-slate-500">
+                                  {row.gsc?.impressions28d ?? 0} impr. · {row.gsc?.clicks28d ?? 0} cliques
+                                </div>
+                                {row.gsc?.avgPosition28d !== null && row.gsc?.avgPosition28d !== undefined && (
+                                  <div className="text-slate-500">Pos. méd.: {row.gsc.avgPosition28d}</div>
+                                )}
+                              </div>
                             </td>
                             <td className="py-3 pr-3">
                               <div className="flex flex-wrap gap-2">

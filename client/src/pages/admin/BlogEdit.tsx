@@ -22,6 +22,7 @@ import {
   QUALITY_SCORE_THRESHOLDS,
   READING_TIME_WORDS_PER_MINUTE,
   SEO_META_LIMITS,
+  GSC_INDEXATION_STATUSES,
 } from "@shared/constants";
 
 type QualityCheck = {
@@ -53,6 +54,16 @@ type PostQuality = {
   blockers: string[];
   warnings: string[];
   recommendations: string[];
+};
+
+type GscTracking = {
+  indexationStatus: string;
+  lastCheckedAt: string | null;
+  impressions28d: number | null;
+  clicks28d: number | null;
+  ctr28d: number | null;
+  avgPosition28d: number | null;
+  notes: string;
 };
 
 function getScoreVisual(score: number) {
@@ -191,6 +202,24 @@ export default function BlogEdit() {
     });
   };
 
+  const updateGscTrackingField = (key: keyof GscTracking, value: any) => {
+    setFormData((prev) => {
+      const nextSeo = { ...parseSeoParamsForForm(prev.seoParams) };
+      const currentGsc = (nextSeo.gsc && typeof nextSeo.gsc === "object") ? { ...nextSeo.gsc } : {};
+      currentGsc[key] = value;
+      nextSeo.gsc = currentGsc;
+      return { ...prev, seoParams: nextSeo };
+    });
+  };
+
+  const toDatetimeLocalValue = (iso: string | null) => {
+    if (!iso) return "";
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  };
+
 
   const fieldActionMap: Record<string, string> = {
     title: "Ajuste o H1 para refletir claramente o tema principal e incluir o termo foco.",
@@ -237,6 +266,23 @@ export default function BlogEdit() {
 
   const currentQuality = livePostQuality || persistedPostQuality;
   const seoParamsForForm = useMemo(() => parseSeoParamsForForm(formData.seoParams), [formData.seoParams]);
+  const gscForForm = useMemo<GscTracking>(() => {
+    const gsc = (seoParamsForForm.gsc && typeof seoParamsForForm.gsc === "object") ? seoParamsForForm.gsc : {};
+    const toNumber = (v: any) => {
+      if (v === "" || v === null || v === undefined) return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
+    return {
+      indexationStatus: typeof gsc.indexationStatus === "string" ? gsc.indexationStatus : "unknown",
+      lastCheckedAt: typeof gsc.lastCheckedAt === "string" ? gsc.lastCheckedAt : null,
+      impressions28d: toNumber(gsc.impressions28d),
+      clicks28d: toNumber(gsc.clicks28d),
+      ctr28d: toNumber(gsc.ctr28d),
+      avgPosition28d: toNumber(gsc.avgPosition28d),
+      notes: typeof gsc.notes === "string" ? gsc.notes : "",
+    };
+  }, [seoParamsForForm]);
   const seoDebugJson = useMemo(() => {
     const seo = { ...seoParamsForForm };
     delete (seo as any).postQuality;
@@ -614,6 +660,92 @@ export default function BlogEdit() {
         variant: "destructive",
       });
     }
+  });
+
+  const saveGscMutation = useMutation({
+    mutationFn: async () => {
+      if (!id) throw new Error("Post inválido");
+      const payload = {
+        indexationStatus: gscForForm.indexationStatus || "unknown",
+        lastCheckedAt: gscForForm.lastCheckedAt || null,
+        impressions28d: gscForForm.impressions28d,
+        clicks28d: gscForForm.clicks28d,
+        ctr28d: gscForForm.ctr28d,
+        avgPosition28d: gscForForm.avgPosition28d,
+        notes: gscForForm.notes || "",
+      };
+      const res = await fetch(`/api/admin/blog/posts/${id}/gsc`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Falha ao salvar dados de indexação");
+      return data;
+    },
+    onSuccess: (data) => {
+      if (data?.post) {
+        setFormData((prev) => ({
+          ...prev,
+          seoParams: data.post.seoParams ?? prev.seoParams,
+        }));
+        const q = extractPostQuality(data.post.seoParams);
+        setPersistedPostQuality(q);
+        setLivePostQuality(q);
+      }
+      queryClient.invalidateQueries({ queryKey: [`/api/admin/blog/posts/${id}`] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/seo/blog"] });
+      toast({
+        title: "SEO Conectado atualizado",
+        description: data?.message || "Dados de indexação/performance salvos.",
+      });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Erro ao salvar SEO Conectado",
+        description: error.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  const fetchGoogleGscMutation = useMutation({
+    mutationFn: async () => {
+      if (!id) throw new Error("Post inválido");
+      const res = await fetch(`/api/admin/blog/posts/${id}/gsc/fetch-google`, {
+        method: "POST",
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Falha ao buscar dados no Google");
+      return data;
+    },
+    onSuccess: (data) => {
+      if (data?.post) {
+        setFormData((prev) => ({
+          ...prev,
+          seoParams: data.post.seoParams ?? prev.seoParams,
+        }));
+        const q = extractPostQuality(data.post.seoParams);
+        setPersistedPostQuality(q);
+        setLivePostQuality(q);
+      }
+      queryClient.invalidateQueries({ queryKey: [`/api/admin/blog/posts/${id}`] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/seo/blog"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/seo/inventory"] });
+      toast({
+        title: "Dados do Google sincronizados",
+        description: data?.message || "Métricas do Search Console atualizadas.",
+      });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Erro ao buscar no Google",
+        description: error.message,
+        variant: "destructive",
+      });
+    },
   });
 
   const deleteMutation = useMutation({
@@ -1110,6 +1242,119 @@ export default function BlogEdit() {
                         placeholder="/blog/seu-slug"
                       />
                       <FieldQualityHint field={currentQuality?.fieldScores?.canonicalPath} actionMap={fieldActionMap} />
+                    </div>
+
+                    <div className="space-y-3 rounded-md border p-3 bg-slate-50/70">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <Label className="text-sm font-semibold">SEO Conectado (Google) — acompanhamento manual</Label>
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Status de indexação e métricas manuais (28 dias) para acompanhamento antes da integração com GSC API.
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => fetchGoogleGscMutation.mutate()}
+                            disabled={fetchGoogleGscMutation.isPending || saveGscMutation.isPending || isNew}
+                          >
+                            {fetchGoogleGscMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Globe className="mr-2 h-4 w-4" />}
+                            Buscar do Google
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => saveGscMutation.mutate()}
+                            disabled={saveGscMutation.isPending || fetchGoogleGscMutation.isPending || isNew}
+                          >
+                            {saveGscMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                            Salvar SEO Conectado
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <div className="space-y-2">
+                          <Label>Status de indexação</Label>
+                          <Select
+                            value={gscForForm.indexationStatus || "unknown"}
+                            onValueChange={(val) => updateGscTrackingField("indexationStatus", val)}
+                          >
+                            <SelectTrigger><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              {GSC_INDEXATION_STATUSES.map((s) => (
+                                <SelectItem key={s.id} value={s.id}>{s.label}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-2">
+                          <Label>Última checagem</Label>
+                          <Input
+                            type="datetime-local"
+                            value={toDatetimeLocalValue(gscForForm.lastCheckedAt)}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              updateGscTrackingField("lastCheckedAt", v ? new Date(v).toISOString() : null);
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                        <div className="space-y-2">
+                          <Label>Impressões (28d)</Label>
+                          <Input
+                            type="number"
+                            min={0}
+                            value={gscForForm.impressions28d ?? ""}
+                            onChange={(e) => updateGscTrackingField("impressions28d", e.target.value === "" ? null : Number(e.target.value))}
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <Label>Cliques (28d)</Label>
+                          <Input
+                            type="number"
+                            min={0}
+                            value={gscForForm.clicks28d ?? ""}
+                            onChange={(e) => updateGscTrackingField("clicks28d", e.target.value === "" ? null : Number(e.target.value))}
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <Label>CTR % (28d)</Label>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step="0.01"
+                            value={gscForForm.ctr28d ?? ""}
+                            onChange={(e) => updateGscTrackingField("ctr28d", e.target.value === "" ? null : Number(e.target.value))}
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <Label>Posição média (28d)</Label>
+                          <Input
+                            type="number"
+                            min={0}
+                            step="0.1"
+                            value={gscForForm.avgPosition28d ?? ""}
+                            onChange={(e) => updateGscTrackingField("avgPosition28d", e.target.value === "" ? null : Number(e.target.value))}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <Label>Notas (GSC / cobertura / observações)</Label>
+                        <Textarea
+                          rows={3}
+                          value={gscForForm.notes || ""}
+                          onChange={(e) => updateGscTrackingField("notes", e.target.value)}
+                          placeholder="Ex.: URL enviada no GSC em 24/02, indexada em 26/02, query principal começando a ganhar impressões."
+                        />
+                      </div>
                     </div>
 
                     <div className="space-y-2 text-xs text-muted-foreground border rounded-md p-3 bg-slate-50">
