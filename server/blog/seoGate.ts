@@ -6,6 +6,18 @@ export interface SeoValidationResult {
   isValid: boolean;
   errors: string[];
   warnings: string[];
+  debug?: {
+    headingsDetected: string[];
+    intents: {
+      usageOrCaution: boolean;
+      pitfalls: boolean;
+    };
+    missingIntents: string[];
+    acceptedHeadingExamples: {
+      usageOrCaution: string[];
+      pitfalls: string[];
+    };
+  };
 }
 
 export const SEO_CONFIG = {
@@ -86,12 +98,22 @@ export function validateSeo(post: Partial<BlogPost>): SeoValidationResult {
     /\blimites?\b/,
     /\berros?\b/,
     /\barmadilhas?\b/,
+    /\bdesafios?\b/,
+    /\bproblemas?\b/,
+    /\bobstaculos?\b/,
+    /\bpontos? criticos?\b/,
     /\bo que evitar\b/,
   ];
   const pitfallsIntentPatterns = [
     /\berros? comuns?\b/,
     /\barmadilhas?\b/,
     /\bfalhas?\b/,
+    /\bdesafios?\b/,
+    /\bproblemas?\b/,
+    /\bobstaculos?\b/,
+    /\bfric(?:ao|oes)\b/,
+    /\bgargalos?\b/,
+    /\bpontos? criticos?\b/,
     /\bequivocos?\b/,
     /\bdeslizes?\b/,
     /\bo que evitar\b/,
@@ -99,7 +121,8 @@ export function validateSeo(post: Partial<BlogPost>): SeoValidationResult {
 
   const hasUsageIntent = hasHeadingIntent(headings, usageIntentPatterns);
   const hasCautionIntent = hasHeadingIntent(headings, cautionIntentPatterns);
-  if (!hasUsageIntent && !hasCautionIntent) {
+  const hasUsageOrCautionIntent = hasUsageIntent || hasCautionIntent;
+  if (!hasUsageOrCautionIntent) {
     errors.push("Falta seção de contexto de uso (ex.: quando usar, cenários, limites ou quando evitar).");
   }
 
@@ -142,6 +165,36 @@ export function validateSeo(post: Partial<BlogPost>): SeoValidationResult {
   return {
     isValid: errors.length === 0,
     errors,
-    warnings
+    warnings,
+    debug: {
+      headingsDetected: headings,
+      intents: {
+        usageOrCaution: hasUsageOrCautionIntent,
+        pitfalls: hasPitfallsIntent,
+      },
+      missingIntents: [
+        ...(hasUsageOrCautionIntent ? [] : ["usage_or_caution"]),
+        ...(hasPitfallsIntent ? [] : ["pitfalls"]),
+      ],
+      acceptedHeadingExamples: {
+        usageOrCaution: [
+          "Quando usar",
+          "Cenários práticos",
+          "Aplicações",
+          "Limites",
+          "Quando evitar",
+          "Desafios e limites",
+        ],
+        pitfalls: [
+          "Erros comuns",
+          "Armadilhas",
+          "Falhas",
+          "Desafios comuns",
+          "Problemas frequentes",
+          "Pontos críticos",
+          "O que evitar",
+        ],
+      },
+    },
   };
 }
