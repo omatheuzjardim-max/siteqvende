@@ -29,6 +29,128 @@ export const SEO_CONFIG = {
   requireCTA: true
 };
 
+type IntentPolicy = {
+  usage: string[];
+  caution: string[];
+  pitfalls: string[];
+};
+
+type SeoEditorialPolicy = {
+  thresholds: Partial<typeof SEO_CONFIG>;
+  intents: IntentPolicy;
+};
+
+export const DEFAULT_SEO_EDITORIAL_POLICY: SeoEditorialPolicy = {
+  thresholds: {},
+  intents: {
+    usage: [
+      "quando usar",
+      "cenario",
+      "cenarios",
+      "case de uso",
+      "cases de uso",
+      "aplicacao",
+      "aplicacoes",
+      "onde faz sentido",
+      "quando vale",
+      "onde usar",
+    ],
+    caution: [
+      "quando nao usar",
+      "quando evitar",
+      "contraindicacao",
+      "contraindicacoes",
+      "limite",
+      "limites",
+      "erros",
+      "armadilhas",
+      "desafios",
+      "problemas",
+      "obstaculos",
+      "ponto critico",
+      "pontos criticos",
+      "o que evitar",
+    ],
+    pitfalls: [
+      "erro comum",
+      "erros comuns",
+      "armadilha",
+      "armadilhas",
+      "falha",
+      "falhas",
+      "desafio",
+      "desafios",
+      "problema",
+      "problemas",
+      "obstaculo",
+      "obstaculos",
+      "friccao",
+      "friccoes",
+      "gargalo",
+      "gargalos",
+      "ponto critico",
+      "pontos criticos",
+      "equivoco",
+      "equivocos",
+      "deslize",
+      "deslizes",
+      "o que evitar",
+    ],
+  },
+};
+
+let seoEditorialPolicyOverride: SeoEditorialPolicy | null = null;
+
+function normalizePolicyPhrase(value: string): string {
+  return normalizeHeadingText(value);
+}
+
+function sanitizePolicyList(input: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(input)) return fallback;
+  const cleaned = input
+    .map((v) => (typeof v === "string" ? normalizePolicyPhrase(v) : ""))
+    .filter(Boolean);
+  return cleaned.length > 0 ? Array.from(new Set(cleaned)) : fallback;
+}
+
+function coercePositiveInt(value: unknown, fallback: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.round(n));
+}
+
+export function getSeoEditorialPolicy(): SeoEditorialPolicy {
+  return seoEditorialPolicyOverride || DEFAULT_SEO_EDITORIAL_POLICY;
+}
+
+export function setSeoEditorialPolicyOverride(raw: any) {
+  if (!raw || typeof raw !== "object") {
+    seoEditorialPolicyOverride = null;
+    return;
+  }
+  seoEditorialPolicyOverride = {
+    thresholds: {
+      minH2: coercePositiveInt(raw?.thresholds?.minH2, SEO_CONFIG.minH2),
+      minInternalLinks: coercePositiveInt(raw?.thresholds?.minInternalLinks, SEO_CONFIG.minInternalLinks),
+    },
+    intents: {
+      usage: sanitizePolicyList(raw?.intents?.usage, DEFAULT_SEO_EDITORIAL_POLICY.intents.usage),
+      caution: sanitizePolicyList(raw?.intents?.caution, DEFAULT_SEO_EDITORIAL_POLICY.intents.caution),
+      pitfalls: sanitizePolicyList(raw?.intents?.pitfalls, DEFAULT_SEO_EDITORIAL_POLICY.intents.pitfalls),
+    },
+  };
+}
+
+export function getSeoGateConfigSnapshot() {
+  const policy = getSeoEditorialPolicy();
+  return {
+    ...SEO_CONFIG,
+    minH2: policy.thresholds.minH2 ?? SEO_CONFIG.minH2,
+    minInternalLinks: policy.thresholds.minInternalLinks ?? SEO_CONFIG.minInternalLinks,
+    editorialPolicy: policy,
+  };
+}
+
 function normalizeHeadingText(value: string): string {
   return String(value || "")
     .toLowerCase()
@@ -42,9 +164,25 @@ function hasHeadingIntent(headings: string[], patterns: RegExp[]): boolean {
   return headings.some((h) => patterns.some((rx) => rx.test(h)));
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function compileIntentPatterns(values: string[]): RegExp[] {
+  return values.map((phrase) => {
+    const normalized = normalizePolicyPhrase(phrase);
+    const parts = normalized.split(" ").filter(Boolean).map(escapeRegExp);
+    const body = parts.join("\\s+");
+    return new RegExp(`\\b${body}\\b`);
+  });
+}
+
 export function validateSeo(post: Partial<BlogPost>): SeoValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
+  const policy = getSeoEditorialPolicy();
+  const minH2 = policy.thresholds.minH2 ?? SEO_CONFIG.minH2;
+  const minInternalLinks = policy.thresholds.minInternalLinks ?? SEO_CONFIG.minInternalLinks;
 
   // 1. Meta Title Length
   if (!post.metaTitle) {
@@ -75,49 +213,15 @@ export function validateSeo(post: Partial<BlogPost>): SeoValidationResult {
 
   // Check H2 count
   const h2Count = $("h2").length;
-  if (h2Count < SEO_CONFIG.minH2) {
-    errors.push(`Post deve ter pelo menos ${SEO_CONFIG.minH2} seções H2 (encontrado: ${h2Count}).`);
+  if (h2Count < minH2) {
+    errors.push(`Post deve ter pelo menos ${minH2} seções H2 (encontrado: ${h2Count}).`);
   }
 
   // Check Required Section Intents (semantic, not rigid heading labels)
   const headings = $("h2, h3").map((_, el) => normalizeHeadingText($(el).text())).get().filter(Boolean);
-  const usageIntentPatterns = [
-    /\bquando usar\b/,
-    /\bcenarios?\b/,
-    /\bcases? de uso\b/,
-    /\baplicac(?:ao|oes)\b/,
-    /\bonde faz sentido\b/,
-    /\bquando vale\b/,
-    /\bonde usar\b/,
-  ];
-  const cautionIntentPatterns = [
-    /\bquando nao usar\b/,
-    /\bquando não usar\b/,
-    /\bquando evitar\b/,
-    /\bcontra.?indic/,
-    /\blimites?\b/,
-    /\berros?\b/,
-    /\barmadilhas?\b/,
-    /\bdesafios?\b/,
-    /\bproblemas?\b/,
-    /\bobstaculos?\b/,
-    /\bpontos? criticos?\b/,
-    /\bo que evitar\b/,
-  ];
-  const pitfallsIntentPatterns = [
-    /\berros? comuns?\b/,
-    /\barmadilhas?\b/,
-    /\bfalhas?\b/,
-    /\bdesafios?\b/,
-    /\bproblemas?\b/,
-    /\bobstaculos?\b/,
-    /\bfric(?:ao|oes)\b/,
-    /\bgargalos?\b/,
-    /\bpontos? criticos?\b/,
-    /\bequivocos?\b/,
-    /\bdeslizes?\b/,
-    /\bo que evitar\b/,
-  ];
+  const usageIntentPatterns = compileIntentPatterns(policy.intents.usage);
+  const cautionIntentPatterns = compileIntentPatterns(policy.intents.caution);
+  const pitfallsIntentPatterns = compileIntentPatterns(policy.intents.pitfalls);
 
   const hasUsageIntent = hasHeadingIntent(headings, usageIntentPatterns);
   const hasCautionIntent = hasHeadingIntent(headings, cautionIntentPatterns);
@@ -148,8 +252,8 @@ export function validateSeo(post: Partial<BlogPost>): SeoValidationResult {
     });
   }
 
-  if (internalLinksCount < SEO_CONFIG.minInternalLinks) {
-    warnings.push(`Recomendado pelo menos ${SEO_CONFIG.minInternalLinks} links internos (encontrado: ${internalLinksCount}).`);
+  if (internalLinksCount < minInternalLinks) {
+    warnings.push(`Recomendado pelo menos ${minInternalLinks} links internos (encontrado: ${internalLinksCount}).`);
   }
 
   // CTA Check
@@ -178,21 +282,13 @@ export function validateSeo(post: Partial<BlogPost>): SeoValidationResult {
       ],
       acceptedHeadingExamples: {
         usageOrCaution: [
-          "Quando usar",
-          "Cenários práticos",
-          "Aplicações",
-          "Limites",
-          "Quando evitar",
-          "Desafios e limites",
+          ...Array.from(new Set([
+            ...policy.intents.usage,
+            ...policy.intents.caution.filter((v) => ["limites", "limite", "quando evitar", "o que evitar", "desafios", "problemas"].includes(v)),
+          ])).map((v) => v.replace(/\b\w/g, (m) => m.toUpperCase())),
         ],
         pitfalls: [
-          "Erros comuns",
-          "Armadilhas",
-          "Falhas",
-          "Desafios comuns",
-          "Problemas frequentes",
-          "Pontos críticos",
-          "O que evitar",
+          ...policy.intents.pitfalls.slice(0, 12).map((v) => v.replace(/\b\w/g, (m) => m.toUpperCase())),
         ],
       },
     },

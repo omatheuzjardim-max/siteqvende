@@ -5,7 +5,7 @@ import { api } from "@shared/routes";
 import { z } from "zod";
 import { AuditResponse, AuditErrorResponse } from "@shared/types";
 import { InsertDiagnostic, insertBlogPostSchema } from "@shared/schema";
-import { validateSeo, SEO_CONFIG } from "./blog/seoGate";
+import { validateSeo, SEO_CONFIG, getSeoGateConfigSnapshot, setSeoEditorialPolicyOverride } from "./blog/seoGate";
 import { validateConnection, AIConfig, SYSTEM_PROMPT_TEMPLATE, reviewAndFixPost, reviewPostByQualityScores, resolveCoverImageForPostStrategy } from "./blog/generator";
 import { blogPosts as initialPosts } from "../client/src/content/blog/posts";
 import dns from "dns";
@@ -170,6 +170,14 @@ export async function registerRoutes(
     return value as T;
   };
 
+  // Load dynamic SEO editorial gate policy (if configured) into in-memory validator cache.
+  try {
+    const seoPolicy = await storage.getSystemSetting("seo_editorial_policy");
+    setSeoEditorialPolicyOverride(seoPolicy);
+  } catch (error) {
+    console.warn("Failed to load seo_editorial_policy. Using defaults.", error);
+  }
+
   const calculateScoresFromChecks = (checks: any) => {
     const hasWhatsApp = !!checks?.hasWhatsApp;
     const hasForm = !!checks?.hasForm;
@@ -290,7 +298,7 @@ export async function registerRoutes(
       const rules = {
         pipeline: ["analyzer", "dedup", "generator", "seoGate", "persist"],
         dedup: DEDUP_CONFIG,
-        seoGate: SEO_CONFIG,
+        seoGate: getSeoGateConfigSnapshot(),
         systemPrompt: SYSTEM_PROMPT_TEMPLATE,
         scheduler: {
           intervalMinutes: CRON_INTERVAL_MINUTES,
@@ -2059,6 +2067,9 @@ export async function registerRoutes(
       }
       if (key === "ai_config") {
         console.log("Saving AI Config:", JSON.stringify(req.body, null, 2));
+      }
+      if (key === "seo_editorial_policy") {
+        setSeoEditorialPolicyOverride(req.body);
       }
       await storage.setSystemSetting(key, req.body);
       if (key === "blog_automation") {
