@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Key, Bot, Globe } from "lucide-react";
+import { Loader2, Key, Bot, Globe, Eye, EyeOff } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 
@@ -42,6 +42,12 @@ export default function AdminSettings() {
   });
   const [isTestingAll, setIsTestingAll] = useState(false);
   const [serperKey, setSerperKey] = useState<string>("");
+  const [visibleProviderKeys, setVisibleProviderKeys] = useState<Record<keyof AIConfig, boolean>>({
+    primary: false,
+    fallback1: false,
+    fallback2: false,
+  });
+  const [showSerperKey, setShowSerperKey] = useState(false);
 
   const { data: serverAiConfig, isLoading: isLoadingConfig } = useQuery<AIConfig>({
     queryKey: ['settings', 'ai_config'],
@@ -344,13 +350,26 @@ export default function AdminSettings() {
 
           <div className="space-y-2">
             <Label className="text-xs">API Key</Label>
-            <Input 
-              type="password" 
-              className="h-9" 
-              value={config.apiKey} 
-              onChange={(e) => updateConfig(slot, "apiKey", e.target.value)}
-              placeholder="sk-..." 
-            />
+            <div className="relative">
+              <Input 
+                type={visibleProviderKeys[slot] ? "text" : "password"}
+                className="h-9 pr-10" 
+                value={config.apiKey} 
+                onChange={(e) => updateConfig(slot, "apiKey", e.target.value)}
+                placeholder="sk-..." 
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  setVisibleProviderKeys((prev) => ({ ...prev, [slot]: !prev[slot] }))
+                }
+                className="absolute inset-y-0 right-0 px-3 text-slate-500 hover:text-slate-700"
+                aria-label={visibleProviderKeys[slot] ? "Ocultar chave" : "Mostrar chave"}
+                title={visibleProviderKeys[slot] ? "Ocultar chave" : "Mostrar chave"}
+              >
+                {visibleProviderKeys[slot] ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -428,13 +447,24 @@ export default function AdminSettings() {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="space-y-2 md:col-span-2">
                   <Label className="text-xs">SERPER API Key</Label>
-                  <Input 
-                    type="password" 
-                    className="h-9" 
-                    value={serperKey} 
-                    onChange={(e) => { setSerperKey(e.target.value); setIsDirty(true); }} 
-                    placeholder="..." 
-                  />
+                  <div className="relative">
+                    <Input 
+                      type={showSerperKey ? "text" : "password"}
+                      className="h-9 pr-10" 
+                      value={serperKey} 
+                      onChange={(e) => { setSerperKey(e.target.value); setIsDirty(true); }} 
+                      placeholder="..." 
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSerperKey((prev) => !prev)}
+                      className="absolute inset-y-0 right-0 px-3 text-slate-500 hover:text-slate-700"
+                      aria-label={showSerperKey ? "Ocultar chave Serper" : "Mostrar chave Serper"}
+                      title={showSerperKey ? "Ocultar chave Serper" : "Mostrar chave Serper"}
+                    >
+                      {showSerperKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
                 <div className="flex items-end">
                   <Button 
