@@ -5,7 +5,7 @@ import { api } from "@shared/routes";
 import { z } from "zod";
 import { AuditResponse, AuditErrorResponse } from "@shared/types";
 import { InsertDiagnostic, insertBlogPostSchema } from "@shared/schema";
-import { validateSeo, SEO_CONFIG, getSeoGateConfigSnapshot, setSeoEditorialPolicyOverride } from "./blog/seoGate";
+import { validateSeo, SEO_CONFIG, getSeoGateConfigSnapshot, setSeoEditorialPolicyOverride, DEFAULT_SEO_EDITORIAL_POLICY } from "./blog/seoGate";
 import { validateConnection, AIConfig, SYSTEM_PROMPT_TEMPLATE, reviewAndFixPost, reviewPostByQualityScores, resolveCoverImageForPostStrategy } from "./blog/generator";
 import { blogPosts as initialPosts } from "../client/src/content/blog/posts";
 import dns from "dns";
@@ -97,10 +97,11 @@ const parseSeoParamsObject = (value: any): Record<string, any> => {
   return typeof value === "object" ? value : {};
 };
 
-const GSC_STATUS_SET = new Set(GSC_INDEXATION_STATUSES.map((s) => s.id));
-const normalizeGscStatus = (value: any): string => {
+type GscIndexationStatus = (typeof GSC_INDEXATION_STATUSES)[number]["id"];
+const GSC_STATUS_SET = new Set<GscIndexationStatus>(GSC_INDEXATION_STATUSES.map((s) => s.id as GscIndexationStatus));
+const normalizeGscStatus = (value: any): GscIndexationStatus => {
   const raw = String(value || "").trim();
-  return GSC_STATUS_SET.has(raw) ? raw : "unknown";
+  return GSC_STATUS_SET.has(raw as GscIndexationStatus) ? (raw as GscIndexationStatus) : "unknown";
 };
 
 const parseGscTracking = (seoParams: any) => {
@@ -329,6 +330,71 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Error fetching automation rules:", error);
       res.status(500).json({ ok: false, message: "Erro ao buscar regras" });
+    }
+  });
+
+  app.get("/api/admin/seo/editorial-policy", requireAdmin, async (req, res) => {
+    try {
+      const currentRaw = await storage.getSystemSetting("seo_editorial_policy");
+      const current = parseJsonValue<any>(currentRaw, null as any);
+      res.json({
+        ok: true,
+        current,
+        defaults: DEFAULT_SEO_EDITORIAL_POLICY,
+        effective: getSeoGateConfigSnapshot(),
+        schema: {
+          type: "object",
+          description: "Política dinâmica do SEO Gate editorial (intents e thresholds mínimos).",
+          fields: [
+            {
+              key: "thresholds.minH2",
+              type: "number",
+              min: 0,
+              description: "Quantidade mínima de H2 para o gate.",
+            },
+            {
+              key: "thresholds.minInternalLinks",
+              type: "number",
+              min: 0,
+              description: "Quantidade mínima recomendada de links internos (warning).",
+            },
+            {
+              key: "intents.usage",
+              type: "string[]",
+              description: "Expressões aceitas para contexto de uso/aplicação.",
+            },
+            {
+              key: "intents.caution",
+              type: "string[]",
+              description: "Expressões aceitas para limites/evitar/contexto de cautela.",
+            },
+            {
+              key: "intents.pitfalls",
+              type: "string[]",
+              description: "Expressões aceitas para erros/armadilhas/falhas.",
+            },
+          ],
+        },
+      });
+    } catch (error) {
+      console.error("SEO Editorial Policy GET Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao carregar política editorial do SEO Gate." });
+    }
+  });
+
+  app.post("/api/admin/seo/editorial-policy", requireAdmin, async (req, res) => {
+    try {
+      const payload = req.body && typeof req.body === "object" ? req.body : {};
+      await storage.setSystemSetting("seo_editorial_policy", payload);
+      setSeoEditorialPolicyOverride(payload);
+      res.json({
+        ok: true,
+        message: "Política editorial do SEO Gate salva.",
+        effective: getSeoGateConfigSnapshot(),
+      });
+    } catch (error) {
+      console.error("SEO Editorial Policy SAVE Error:", error);
+      res.status(500).json({ ok: false, message: "Erro ao salvar política editorial do SEO Gate." });
     }
   });
 
@@ -1144,15 +1210,17 @@ export async function registerRoutes(
           .sort((a, b) => a.localeCompare(b, "pt-BR"))
           .map((value) => ({ value, count: sourceForFacets.filter((r) => r.gsc?.indexationStatus === value).length })),
         issueFields: Array.from(
-          sourceForFacets.reduce((acc, r) => {
-            Object.values((r.quality?.fieldScores || {}) as any).forEach((field: any) => {
-              if (!field?.id || !field?.label || field?.status === "pass") return;
-              const current = acc.get(field.id) || { value: field.id, label: field.label, count: 0 };
-              current.count += 1;
-              acc.set(field.id, current);
-            });
-            return acc;
-          }, new Map<string, { value: string; label: string; count: number }>())
+          sourceForFacets
+            .reduce((acc, r) => {
+              Object.values((r.quality?.fieldScores || {}) as any).forEach((field: any) => {
+                if (!field?.id || !field?.label || field?.status === "pass") return;
+                const current = acc.get(field.id) || { value: field.id, label: field.label, count: 0 };
+                current.count += 1;
+                acc.set(field.id, current);
+              });
+              return acc;
+            }, new Map<string, { value: string; label: string; count: number }>())
+            .values()
         ).sort((a, b) => b.count - a.count),
       };
 

@@ -76,7 +76,7 @@ function Router() {
       <Route path="/blog/:slug" component={BlogPost}/>
       <Route path="/privacy-policy" component={PrivacyPolicy}/>
       <Route path="/terms-of-service" component={TermsOfService}/>
-      <Route component={NotFound} />
+      <Route component={() => <NotFound />} />
     </Switch>
   );
 }

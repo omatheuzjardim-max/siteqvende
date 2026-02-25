@@ -792,7 +792,7 @@ export function evaluatePostQuality(post: Partial<BlogPost>): PostQualityReport 
       maxPoints: 3,
       source: "heuristic",
     });
-    const differsFromMeta = normalizeText(excerpt) && normalizeText(excerpt) !== normalizeText(metaDescription);
+    const differsFromMeta = !!normalizeText(excerpt) && normalizeText(excerpt) !== normalizeText(metaDescription);
     pushCheck(checks, {
       id: "excerpt-not-meta-desc",
       label: "Excerpt não replica meta description",

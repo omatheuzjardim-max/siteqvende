@@ -72,7 +72,7 @@ export async function searchUnsplashImage(
 
     // Pick the most relevant (usually first, but we can randomize slightly to avoid same image for same query over time if cached)
     // For now, pick the first one.
-    const photo = photos.find((p) => !excluded.has(normalizeImageUrlKey(p.urls?.regular))) || (excluded.size === 0 ? photos[0] : null);
+    const photo = photos.find((p: any) => !excluded.has(normalizeImageUrlKey(p.urls?.regular))) || (excluded.size === 0 ? photos[0] : null);
     if (!photo) {
       console.log('Unsplash: only excluded photos found for:', searchTerms);
       return null;

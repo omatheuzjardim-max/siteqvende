@@ -3,7 +3,7 @@ import * as cheerio from "cheerio";
 import OpenAI from "openai";
 import { storage } from "../storage";
 import { BLOG_CATEGORIES, CONTENT_FOCUS_EXAMPLES, DEFAULT_AI_MODEL, DEFAULT_OPENROUTER_MODEL, READING_TIME_WORDS_PER_MINUTE } from "@shared/constants";
-import { validateSeo } from "./seoGate";
+import { validateSeo, getSeoGateConfigSnapshot } from "./seoGate";
 import { searchUnsplashImage } from '../lib/unsplash';
 import { searchSerperImage, type SerperSearchDebug } from '../lib/serper';
 import { BlogPost } from "@shared/schema";
@@ -993,6 +993,23 @@ export const SYSTEM_PROMPT_TEMPLATE = `
     }
   `;
 
+function buildEditorialPolicyPrompt() {
+  const snapshot = getSeoGateConfigSnapshot();
+  const policy = snapshot.editorialPolicy;
+  const formatList = (items: string[]) => items.map((item) => `- ${item}`).join("\n");
+  return `
+    POLÍTICA EDITORIAL DINÂMICA (obedeça sem quebrar as outras obrigações do fluxo):
+    - minH2: ${snapshot.minH2}
+    - minInternalLinks: ${snapshot.minInternalLinks}
+    - Intenções aceitas para contexto de uso/aplicação:
+    ${formatList(policy.intents.usage)}
+    - Intenções aceitas para cautela/limites/evitar:
+    ${formatList(policy.intents.caution)}
+    - Intenções aceitas para erros/armadilhas/falhas:
+    ${formatList(policy.intents.pitfalls)}
+  `;
+}
+
 export async function generateBlogPost(params: GenerateParams): Promise<GeneratedPost> {
   console.log(`[Generator] Starting generation for: ${params.topic}`);
 
@@ -1019,7 +1036,8 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
   const systemPrompt = SYSTEM_PROMPT_TEMPLATE
     .replace("{{topic}}", params.topic)
     .replace("{{ctaContext}}", params.ctaContext || "Nossos serviços de tecnologia e marketing.")
-    .replace("{{targetTag}}", params.targetTag || params.category);
+    .replace("{{targetTag}}", params.targetTag || params.category)
+    .concat(buildEditorialPolicyPrompt());
 
   const existingCatalog = (params.existingPostCatalog && params.existingPostCatalog.length > 0)
     ? params.existingPostCatalog
@@ -1136,6 +1154,8 @@ export async function generateBlogPost(params: GenerateParams): Promise<Generate
       - Mas, se tocar em um campo, tente deixá-lo excelente (não apenas mínimo aceitável).
       - Se houver problemas de conteúdo/legibilidade, reduza padrão de template e aumente especificidade prática.
       - Retorne o JSON completo corrigido.
+      
+      ${buildEditorialPolicyPrompt()}
     `;
     
     // Try with next provider
