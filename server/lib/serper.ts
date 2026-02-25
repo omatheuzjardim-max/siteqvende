@@ -1,7 +1,7 @@
-import fetch from "node-fetch";
 import { storage } from "../storage";
 
 let SERPER_KEY: string | undefined = process.env.SERPER_API_KEY;
+const runtimeFetch: typeof fetch | undefined = globalThis.fetch?.bind(globalThis) as any;
 async function getSerperKey(): Promise<string | undefined> {
   if (SERPER_KEY) return SERPER_KEY;
   try {
@@ -380,6 +380,10 @@ export async function searchSerperImage(
     console.warn("SERPER_API_KEY not set.");
     return null;
   }
+  if (!runtimeFetch) {
+    console.warn("Global fetch not available in this runtime (Serper disabled).");
+    return null;
+  }
 
   // Normalize Input
   let brief: ImageBrief;
@@ -440,7 +444,7 @@ export async function searchSerperImage(
           topDiscardReasons: [],
         };
 
-        const res = await fetch("https://google.serper.dev/images", {
+        const res = await runtimeFetch("https://google.serper.dev/images", {
           method: "POST",
           headers: {
             "X-API-KEY": key,

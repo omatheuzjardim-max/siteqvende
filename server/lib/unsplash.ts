@@ -1,19 +1,14 @@
 
 import { createApi } from 'unsplash-js';
-import fetch from 'node-fetch';
-
-// Polyfill for Unsplash SDK which expects global fetch
-if (!global.fetch) {
-  (global as any).fetch = fetch;
-}
+const runtimeFetch: typeof fetch | undefined = globalThis.fetch?.bind(globalThis) as any;
 
 const unsplashKey = process.env.UNSPLASH_ACCESS_KEY;
 let unsplash: any = null;
 
-if (unsplashKey) {
+if (unsplashKey && runtimeFetch) {
   unsplash = createApi({
     accessKey: unsplashKey,
-    fetch: fetch as any,
+    fetch: runtimeFetch as any,
   });
 }
 
@@ -48,7 +43,7 @@ export async function searchUnsplashImage(
 ): Promise<UnsplashImage | null> {
   const excluded = new Set((options?.excludeUrls || []).map(normalizeImageUrlKey).filter(Boolean));
   if (!unsplash) {
-    console.warn("Unsplash API Key not found. Using fallback.");
+    console.warn("Unsplash unavailable (missing key or runtime fetch). Using fallback.");
     return getFallbackImage(query);
   }
 
