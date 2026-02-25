@@ -86,13 +86,18 @@
   }
   
   body {
-    @apply bg-background text-foreground antialiased selection:bg-white/20;
+    @apply bg-background text-foreground antialiased selection:bg-blue-200 selection:text-slate-900;
     font-family: var(--font-sans);
+    user-select: text;
   }
 
   h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-display);
     @apply font-bold tracking-tight;
+  }
+
+  p, li, span, div, td, th, pre, code {
+    user-select: text;
   }
 }
 
